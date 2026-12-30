@@ -35,14 +35,72 @@ For every enemy that
 - **has no hit lock right now** (`+0x1d3 == 0`, see recoil below),
 - is in the line of sight,
 
-up to **3 test boxes** of the shot shape are tested (`FUN_8003e914`). The boxes are grown by
-the enemy's size (`+0x9a`, `+0x1ee`).
+up to **3 test boxes** of the shot shape are tested (`FUN_8003e914`): 0 near, 1 middle, 2 far.
+The point tested is the middle of the enemy's first cylinder (`+0x84` / `+0x8c`: its place and
+the offset `+0x94` ahead). A box has four halfwords `x0, z0, length / 4, half width / 4` in the
+shooter's frame (x along his facing). Every half width grows by the enemy's radius `+0x9a`, only
+the near box's length by `+0x1ee`. A box farther away that holds the enemy replaces the result of
+the one before, also when it meets nothing that can be hit. Of all enemies hit **only the
+nearest** takes the damage. Real sizes (from – to, half width):
 
-- Each box stands for a **distance band**: box 0 = near, box 1 = middle, box 2 = far
-  (assumed; fits the shotgun's damage falloff).
-- In addition the **body zone** of the hit is found (height comparison, `FUN_8003e750`,
-  masks at `0x8009ef14`).
-- Of all enemies hit, **only the nearest** takes the damage.
+| Weapon | Aim | near | middle | far |
+|--------|-----|------|--------|-----|
+| handguns, sub machine gun | straight | 200–4200, 1500 | 4200–8200, 2000 | 8200–38200, 2500 |
+| | up / down | 100–4100 | 4100–8100 | 8200 / 8100, 10000 long |
+| magnums | straight | 200–4200, 500 | 4200–8200, 600 | 7200–37200, 700 |
+| | up / down | 100–4100 | 4100–8100 | 8100–18100 |
+| shotgun | straight | 200–4200, 2500 | 4200–8200, 3500 | 8200–38200, 4500 |
+| | up | 100–3100, 2000 | 3100–9100, 3000 | 9100–19100, 4000 |
+| | down | 100–4100, 2000 | 4100–8100, 3000 | 8100–18100, 4000 |
+| custom shotgun | straight | 200–4200, 2500 | 4200–8200, 4000 | 8200–38200, 5000 |
+| | up | 100–3100, 2000 | 3100–7100, 3500 | 7100–17100, 4500 |
+| | down | 100–4100, 2000 | 4100–8100, 3500 | 8100–18100, 4500 |
+| spark shot | all | 200–9200, 2000 | – | – |
+| gatling gun | straight | three boxes 200–30200, 2000, at the heights straight, down, up | | |
+
+Grenade launcher, bowgun, flamethrower and rocket have none: what they fire hits by itself.
+
+**Heights** (`FUN_8003e750`): the enemy's y minus the shooter's must lie in a range `a..b` of the
+damage row: `+8` aimed up, `+0xc` straight, `+0x10` down (y down is positive). With
+`t = (b - a) / 3` the middle and far box lie `t` and `2t` higher when aimed up, lower when aimed
+down; straight all three are the same. On a level floor a shot aimed down therefore only
+reaches the near box, and the handguns aimed up (-5000..-2000) pass over a zombie. The zone goes
+by the third of the range: masks `0x8009ef14`, for each third (from below) the first bit the
+enemy has set in `obj+0` bits 26-28 (1 legs, 2 body, 4 above):
+
+| | lowest third | middle | top |
+|---|---|---|---|
+| y below `b` by | less than t | t–2t | more than 2t |
+| up, down | 4, 2, 1 | 2, 1, 4 | 1, 2, 4 |
+| straight | 4, 2 | 2 | 1, 2 |
+
+None: no hit. The bits: zombie 3, on the ground 1; dog 3, lying 1, in its leap 6; crow 2; licker
+by its height (`+0x232`, `0x8010e4e8`): low on the floor 1 (3 while Leon holds a shotgun),
+raised 3, wall 6, ceiling 4, falling 0; spider 3, ceiling 4, wall by height 7 / 6 / 4; moth 3,
+flying or on a wall 6; tyrants, alligator, `0x33`, `0x34` 7. So a low licker or a crow on the
+floor is only hit aimed down, one on the ceiling only aimed up. A zombie on the ground
+(`0x80100380`) also cannot be hit aimed straight / up unless it is 1000 / 1500 lower (not for
+the spark shot and the gatling gun).
+
+**DS:** `enemy_hit`, `hit_body`, `shot_boxes`, `shot_zone` (enemy.c), `hit_windows` (hit_tables.h).
+
+### Hits by a box of their own (`FUN_800439f0`, observed)
+
+The knife, each flame and the rocket ask for a box at a point: from, length, half width, all but
+the first grown by `+0x1ee`; the middle of the enemy's cylinder must be in it and the point within
+its half height `+0x9e` + 100 of its middle `+0x98`. No line of sight. The damage is the one
+from near. The first enemy in the list is hit, with flag `0x10000` all. Zone 1; with `0x20000` 0 below
+half its middle, 2 above one and a half (bit 4 only); with `0x40000` 0 on the same floor.
+
+| | From – to, half width | Flags | When |
+|---|---|---|---|
+| knife (`0x8003f7d4`) | -200–800, 500, 200 under the hand | `0x20000`, aimed down `0x60000` | keys 7-11 of the slash; sound 6 |
+| flame (`0x80022b0c`) | -1400–200, 800 | `0x20000` | every tick until it meets something |
+| rocket (`0x8001f0c4`) | -800–800, 800 | `0x30000`, then at the floor `0x20000` | every tick |
+
+**DS:** `enemy_hit_box` (enemy.c), `knife_tick`, `game_flame_hits`, `rocket_tick` (main.c).
+
+### What a hit does
 
 Then (observed):
 
@@ -72,6 +130,20 @@ Pointer table per enemy type: `0x8009ebe8[type]` (observed). Zombies:
 |------------------------------|--------------|
 | `0x10`–`0x14`, `0x18`–`0x1F` | `0x8009c470` |
 | `0x15`–`0x17`                | `0x8009c5d8` |
+
+The others have their own (types without one use the zombies'):
+
+| Type | Table | Type | Table | Type | Table |
+|---|---|---|---|---|---|
+| `0x20` | `0x8009c740` | `0x27` | `0x8009cfb0` | `0x31` | `0x8009daf0` |
+| `0x21` | `0x8009c8a8` | `0x28` | `0x8009d118` | `0x33` | `0x8009dc58` |
+| `0x22` | `0x8009ca10` | `0x29` | `0x8009d280` | `0x34` | `0x8009ddc0` |
+| `0x23` | `0x8009cce0` | `0x2a` | `0x8009d550` | `0x36` | `0x8009e090` |
+| `0x24` | `0x8009cb78` | `0x2b` | `0x8009d6b8` | `0x3a` | `0x8009e1f8` |
+| `0x25` `0x26` | `0x8009ce48` | `0x2d` | `0x8009d3e8` | `0x3b` | `0x8009e360` |
+| `0x2e` `0x2f` `0x39` | `0x8009d820` | `0x30` `0x32` `0x35` | `0x8009d988` | | |
+
+E.g. the magnum does 900 to a zombie but 90 / 88 / 85 to G1, 81 / 78 / 75 to Mr. X.
 
 Each entry: 20 bytes per weapon (weapon id 1–18):
 `w0` = 3 × 10 bits of damage (near/middle/far), `w1` = 3 × 3 bits of zone damage + 3 × 7 bits
@@ -143,17 +215,50 @@ NORMAL, 3-4 on EASY. A hit kills as soon as the HP drop **below 0**:
    - GL acid (11): `FUN_80106250`,
    - grenade (9): `FUN_8010634c`,
    - spark shot (14): `FUN_80106450`,
-   - flamethrower (16): burns from the 9th hit on.
+   - flamethrower (16): burns from the 10th hit on (counter `+0x23a`, checked ≥ 9 before it
+     counts the hit; the normal flinch `0x80105378` does the same standing).
    Burning is the HP loss every 8 frames from the walking routine.
+
+   **Burning (`FUN_80106068`, observed):** status `+0x10e | 0x80`, `+0x21a | 0x800`. Three
+   flames follow its parts (`FUN_8001b8fc` with the part's matrix; core effect 5 sub 3, which
+   loops): by `rand & 1` the chest (parameter 10000, offset 0/200/0), the head (5000) and the
+   hips (part 3, 5096, 200 up), or the chest (10000), the hips (5000, 200 up) and a leg
+   (part 6, 5096, 200 down); a part whose flag word bit 0 is clear (shot off) gets none.
+   Unless the weapon (`obj+5` in the hit routine) is the flamethrower, the parts' colours go
+   down to 0x40 (chest, hand parts), 0x48, 0x50 (head, arm), 0x70 (parts 2 and 5) of 0x80:
+   charred. The flag `0x80` makes the chase and the lunge skip a key like the fast zombies
+   (`FUN_80029e00`); every 8 frames (`+0x236 & 7`) they turn by 64 − 128 × ((rand >>
+   (rand & 3)) & 1) and take 1 HP; below 0 it dies (routine 3, hit kind 4, the normal death
+   `0x80108470`, which keeps it alight). The GL flame round (10) sets it alight on the
+   ground, in the near box (its hit table: the recoil `0x80105b00`) and with a killing hit.
+   **How long it burns (observed):** the flames loop for good, on the body too; only a part
+   shot off takes its flame along (`FUN_8001c8e8`), and handler 25 (`0x8001f3ec`) puts out one
+   under a water surface (`0x8004ef44`). The body (routine 7, `0x8010a74c`) with status `0x80`
+   goes on darkening: every 4 frames all 15 parts' colours − 1 until the chest's is `0x10`.
+   **DS:** `zombie_burn`, `burn_flames` (handles `FIRE_FX` + slot × 3), `burn_drain`, `body_dark`, `flames_out` (each flame whose own height is under the water of the AOT it is in goes out for good; HP loss and darkening go on, as on the PS1);
+   the darkening as one dimming of the whole model (`CHARRED_DIM`).
 3. **Falling over:** a counter `+0x223` (start 16–31, for a third of the zombies 32–47)
    decides whether a hit knocks the zombie down (then state 5). If the counter is 0 (or ≤ 23
    with flag `0x40` in `+0x10e` and not the knife), the first such hit only sets a mark
    (`+0x222 = 1`); the **next** one knocks it down. With the **knife** it falls on the first.
-   Who counts the counter down is still open.
+   The weapon's own value is taken off per hit (`0x8010ca57`, DS `stagger_hit`).
 4. **Shooting off an arm:** if zone 1 (`+0x152`) is destroyed and the hit came from the side
    (`0x40`/`0x80`), an arm falls off: flag `0x20` (one side) or `0x40` (the other side),
    sound 9, the severed part as an effect. **Without that arm the zombie cannot grab on that
    side any more.** The chase state checks this, observed.
+   In detail (`0x801051c8`): only on its feet, alive, not out of stagger and with both arms
+   left. Side `0x80` (attacker 45–135° to one side) → parts 13/14 fly off and flag `0x40`,
+   else parts 10/11 and `0x20`: 200 up, 10 against its facing, 50 a frame faster down. Half
+   the time (not for type `0x1e`) the upper arm becomes mesh 15, a stump.
+   **In the grab** (`0x80102948`, 1 in 16 when Leon pushes it away) a whole arm comes off
+   (`0x8010c138`) and stays half way to Leon for 60 frames, bleeding every 4th. Here the PS1
+   notes the *other* arm as lost (part 9 with `0x40`, part 12 with `0x20`); kept on the DS.
+   **DS:** `shoot_arm`, `tear_arm`, `drop_parts`. Hits aimed down count for the legs, all
+   others for the upper body. A loose part turns flat in 16 ticks, bounces at a quarter of its
+   speed (`0x8002802c`) and is gone at its second touch of the floor (`0x800280c4`): all parts
+   with bit `0x20` (`0x1062`; also the arms of `0x80108d9c` and a crow's, `0x80102f1c`). A dog's
+   (`0x801042d4`) have `0x4a` and burst. Meshes 15 and 16 (the torn chest) are display lists behind those of the
+   bones (`tools/em2ds.py`, `EXTRA_LISTS`). The DS shows one loose piece per enemy.
 5. Then a jump into the actual hit animation:
    `0x8010c764[weapon*9 + hit_kind]` (standing) or `0x8010ca0c[weapon]` (crawler).
 
@@ -184,7 +289,8 @@ routine (observed for the dog and the crow, see [enemy-others.md](enemy-others.m
 ### Dispatch (observed)
 
 Both routines (hit `0x80104e80`, death `0x80108190`) end in a jump through a table
-`[weapon * 9 + box * 3 + zone]`:
+`[weapon * 9 + box * 3 + zone]` - the weapon is `obj+5` of routine 2, box × 3 + zone the hit
+region `obj+0x1d2` (0..8):
 
 - hit, standing: `0x8010c764` – crawler: `0x8010ca0c[weapon]` (always `0x801077c8`)
 - death, standing: `0x8010ca48` – crawler: `0x8010ccf0[weapon]` (always `0x80108954`)
@@ -197,12 +303,12 @@ for the final ranking) and releases a grabbed player.
 | Address      | Effect (observed)                                                                       |
 |--------------|------------------------------------------------------------------------------------------|
 | `0x80105378` | normal flinch (see below)                                                                |
-| `0x80107e30` | flinch under continuous fire (SMG, gatling)                                              |
-| `0x80108470` | **normal death**: falls forward / backward, blood. **25 %**: does not get up again but becomes a **crawler with 1 HP** (only if the legs are intact, on the ground, not headless) |
-| `0x80107378` | **legs off**: 50 % leg part 3 flies off (then another 50 % 5 and 6), a blood fountain. Then a **crawler** (with 10 HP after a deadly hit, except 25 % if the legs were off already → dead) |
-| `0x80109204` | **head bursts**: part 8 flies away from the player, blood, splatter sound. **50 %**: the zombie walks on headless for 30–93 frames (1–3 s), then dies |
-| `0x80108b2c` | **upper body torn**: head, left arm and with 50 % the right arm fly off; then perhaps briefly on headless (15–46 frames) |
-| `0x8010663c` | **shotgun point blank into the upper body**: aimed up → `0xafc` (head and arms off); a hit that leaves it alive always, a deadly one 1 in 4 (else thrown backward `0x80109550`): it reels back (set 1 animation 4, from behind 3; blood, groan, sound 9) and at key 20 comes apart - parts 1-7 (hips and legs) keep their world matrix and stay standing, the upper body falls (10 a frame, +5, +55 after key 34; bounces twice at 200 above the floor, sound 4) and at the end crawls on (`0x10e` = `0x2001`, collision 200, HP 10 after a deadly hit). **DS:** `zombie_split` / `split_tick`, `Legs` |
+| `0x80107e30` | flinch under continuous fire (SMG 15, gatling 18; hit zones 0, 1 of each box - 2 is empty): set 1 anim 28 / 29 / 30 (`0x80100124[rand & 7]`, blend 7), blood at part 0 (effect 7000) or, zone % 3 = 0, part 1 (6096), groan 12 every 150 frames (`obj+0x239`), shoved once from Leon by 20–83 and 64 − (rand & 127) aside, facing jittered as much and turned 16 to him; at its end 1 or 2, 1 in 8 state 11 (facing him ±512 within 5000, he free). **DS:** `zombie_smg` / `ST_SMG` |
+| `0x80108470` | **normal death**: falls forward / backward, blood. If it fell **forward**, **25 %** are not dead but become a **crawler with 1 HP** (variant 1; not headless, not in water): 1 in 8 of them crawls on, the others lie still until Leon comes near. **DS:** `crawl_after` in `fallen` |
+| `0x80107378` | **legs off** (shotguns aimed at the legs at any distance, the magnums' killing hit there): falls forward (set 1 animation 1 from key 0–7). 50 %: parts 3 and 4 (shin, foot) burst - part 3 rises 10 a frame in dark red for 30 frames and is gone (part flag 8, `0x800281e4`) - then another 50 % parts 5–7. Then a **crawler** (10 HP after a deadly hit, except 25 % of those that lost a leg → dead), half crawling, half lying in wait. It counts as killed for the room either way (`FUN_800188ac`). **DS:** `zombie_legs`, `split_tick`; the bursting part is only blood |
+| `0x80109204` | **head bursts**: part 8 flies away from the player, blood, splatter sound; out of reach of shots (`+0x1d3 \| 0x80`). **50 %** (sub 3/4): the zombie walks on headless with its gait (blend 15), turning 8 a frame to its goal, for 30–93 frames (1–3 s), then falls forward (set 1 animation 1) and lies dead; else it falls at once (animation 1, or 2 from key 10 backward). **DS:** `ST_HEADLESS` / `headless_tick` |
+| `0x80108b2c` | **upper body torn**: head, the arm of parts 9–11 and with 50 % that of parts 12–14 fly off, the chest becomes mesh 16; then 50 % (sub 5/6) on headless for 15–46 frames as above, else it falls. **DS:** as `0x80109204` |
+| `0x8010663c` | **shotgun point blank into the upper body**: aimed up → `0xafc` (head and arms off); a hit that leaves it alive always, a deadly one 1 in 4 (else thrown backward `0x80109550`): it reels back (set 1 animation 4, from behind 3; blood, groan, sound 9) and at key 20 comes apart - parts 1-7 (hips and legs) keep their world matrix and stay standing, the upper body falls (10 a frame, +5, +55 after key 34; bounces twice at 200 above the floor, sound 4) and at the end crawls on (`0x10e` = `0x2001`, collision 200, HP 10 after a deadly hit). From then on the legs move for themselves (`0x8010b668`, parts 1-6): they walk on in its gait 10-17 a frame for 11-42 frames, fall (set 1 animation 1, 30 a frame) and lie (animation `0x16`), half of them twitching with pauses of 61-92 frames. **DS:** `zombie_split` / `split_tick`, `legs_go` / `legs_tick`, `Legs` |
 | `0x80109550` | **thrown backward** (impulse 400, −50 per frame); with the bowgun the bolt stays in the part hit |
 
 ### The normal flinch and the recoil (observed, October 2026)
@@ -215,19 +321,22 @@ the legs) by `+a` before (`FUN_80088f10`), so only the chest, head and arms lean
 frame × bend × 8 for frames 0..3 (sub 1), then 16..0 × bend (sub 2); bend `+0x16b` = `0x18`
 (weapon `0x10`: 2), its sign `+0x15a` −1 when hit from behind (`+0x1d0 & 0x20`): from the
 front it leans back, from behind forward. In sub 2 it may grab Leon (within `0x514`, the arm
-cones). Sub 3 decides: 1/16 state 11 (facing him, nearer than 4000), not facing → 50 %
-turn round (12), else lunge (2) or chase (1). A groan (sound `0xb`/`0xc`) when its voice
+cones). Sub 3 decides: 1/16 state 11 (facing him ±512, nearer than 4000, he free), not
+facing (outside ±1024) → 50 % turn round (12), else lunge (2) or chase (1). A groan (sound `0xb`/`0xc`) when its voice
 pause `+0x239` is over (150 frames). Each hit costs stagger `+0x223` (`0x8010ca57[weapon]`:
 knife 9, handguns 15, ..., 20 for weapon 12); while the zombie has more than 80 HP it comes
 back (16–31). A hit while the stagger is spent (the dispatcher `0x80104e80`, sub 0): the first
 time `+0x222` = 1 and the recoil `0x80105b00` (set 1 animation 4 and a shove of 450 back in
 one frame; from behind animation 3, no shove; bleeding 10 frames), the next time (or a stab,
-weapon 1) knocked down (state 5).
+weapon 1) knocked down (state 5). At the recoil's end (`0x80105f74`): 1 in 4 state 11 (facing
+him ±512 within 4000, he free), else behind it (outside ±900) within 3000 1 in 2 the turn
+round, else lunge or chase.
 
 **DS port:** `zombie_flinch_start` / `zombie_flinch` / `flinch_bend` (the bend is drawn on
 bones 0 and 1) and `zombie_recoil` (`ST_RECOIL`; the shove spread over four ticks:
-200 + 150 + 100 + 50). Not ported: state 11, the turn round, the SMG's own flinch
-`0x80107e30`, losing an arm after 8 hits of weapon `0x10` (`FUN_80106068`).
+200 + 150 + 100 + 50) and `zombie_smg` (the SMG's flinch); state 11 is `zombie_dive` /
+`ST_DIVE`, the turn round `turn_round` / `ST_TURN` (see [enemy-zombie.md](enemy-zombie.md)).
+Fire (`FUN_80106068`): see section 3.
 
 ### When does the head burst? (observed)
 
@@ -275,19 +384,16 @@ clothing, which fits this assignment.
 
 ## 5. For the DS port
 
-- The damage tables can be taken over 1:1 as C arrays. A converter can read them straight
-  from `SLES_009.72` (file offset = address − `0x80010000` + `0x800`).
-- The hit check only needs 2D boxes along the facing plus a height comparison, which is
-  cheap on the DS.
-- Instead of the original's line-of-sight test, a ray against the room's collision boxes is
-  enough to start with.
+- The damage tables are `source/hit_tables.h` (all types, damage and lock; read from
+  `SLES_009.72`, file offset = address − `0x80010000` + `0x800`); `weapon_hit` in `enemy.c` looks
+  them up. The zone damage is still written out in the zombie code.
+- The hit check is the PS1's (section 1), without the hand's height: the aim posture itself picks
+  the boxes. The line of sight is a ray against the room's collision boxes.
 
 ---
 
 ## 6. Open points
 
-- The exact shape of the test boxes (table `0x8009ea60`) and of the zone limits.
-- Who counts down `+0x223` (the fall counter).
 - Meaning of `+0x10c` (condition "== 0" for crawling on; assumed: height above the floor).
 - Cross-check the model part assignment with the EMD skeleton (e.g. with OpenBiohazard2's
   `modeldumper`).

@@ -10,6 +10,8 @@
 //   camera = lookAt(from, to, up = -Y), models face +X, facing = (cos a, 0, -sin a).
 #include <nds.h>
 #include <filesystem.h>
+#include <dirent.h>
+#include <strings.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,15 +20,18 @@
 #include "assets.h"
 #include "script.h"
 #include "door.h"
+#include "debugtop.h"
 #include "enemy.h"
 #include "movie.h"
 #include "roomfx.h"
 #include "save.h"
 #include "plc.h"
+#include "turn.h"
 #include "effect.h"
 #include "music.h"
 #include "menu.h"
 #include "ending.h"
+#include "options.h"
 #include "sound.h"
 #include "subs.h"
 
@@ -82,11 +87,21 @@ static const uint8_t rbj_move_keys[4] = { 50, 15, 20, 20 };
 #define DOOR_REACH 600      // action button probe distance in front of Leon
 #define FADE_STEPS 8        // frames per fade (brightness 0 -> -16)
 
-// The background bitmap is 256x256 at 8 bpp = 64 KB, exactly VRAM E. A new
-// camera's picture is unpacked into RAM and copied over in the vblank that
+// The background bitmap is 256x256 at 8 bpp = 64 KB, exactly VRAM E; its rows
+// below the screen stay as movie_end cleared them (seen when the picture shakes).
+// A new camera's picture is unpacked into RAM and copied over in the vblank that
 // shows the first 3D frame of it, so all four big banks hold textures.
-#define BG_BYTES (256 * 256)
+#define BG_BYTES (BG_WIDTH * BG_HEIGHT)
 static uint8_t bg_ram[BG_BYTES] __attribute__((aligned(32)));
+
+// Rooms 200 and 216 pan one view upwards (sce_scr_move 0x6d): a second picture belongs above the
+// camera's, and scroll moves the window over both, 0 = the camera's alone, 240 = the one above.
+static struct {
+    uint8_t *above;                   // the picture above, 256 x 192 in the same palette, or NULL
+    int scroll;                       // PS1 rows (0x800cc090)
+    int due;                          // the view changed: show it with the next 3D frame
+    uint16_t palette[256];
+} pan;
 
 typedef enum { ST_IDLE, ST_WALK, ST_RUN, ST_BACK, ST_TURN, ST_AIM, ST_FIRE, ST_RELOAD, ST_CLIMB, ST_JUMP, ST_FALL, ST_LAND,
                ST_PICKUP, ST_PUSH,
@@ -110,18 +125,33 @@ static int rbj_moves;                // rbj holds climb / jump / fall / land
 // Their textures (up to 190 KB in a room) are uploaded only for placed models,
 // after the room's first enemies have theirs, items first, within a budget:
 // an enemy without texture memory is invisible.
-#define OBJ_TEX_BUDGET (96 * 1024)
+#define OBJ_TEX_BUDGET (104 * 1024) // (96 KB and what the water of room 409 takes more than a plain texture)
 static uint8_t *obj_data;             // room<id>_obj.bin
 static int obj_count, obj_tex_count;
 static int obj_tex[MAX_OBJECTS];
 static uint8_t obj_tex_state[MAX_OBJECTS]; // 0 not uploaded, 1 uploaded, 2 no room for it
 static int obj_tex_used;              // bytes uploaded in this room
+// How a texture of a see-through or animated model is drawn (upload_object_texture)
+#define OBJ_FRAMES 16
+static struct {
+    uint8_t solid;     // obj_tex holds the parts that hide what is behind them
+    uint8_t alpha;     // ... or with this alpha (blending half and half), else 31
+    uint8_t palettes;  // frames: obj_tex with the palettes of frame[]
+    uint8_t veils;     // frames: textures with an alpha per texel in frame[]
+    uint8_t shift;     // the veils are this much smaller (2^-shift)
+    uint8_t level;     // what they take from the picture on average (red + green + blue)
+    int frame[OBJ_FRAMES];
+} obj_look[MAX_OBJECTS];
 static int objects_ready;             // the room's init scripts have run
 static struct {
     uint8_t placed, hidden;
     uint8_t type;      // obj_model_set ins[2]: 2 = a crate that falls off ledges
     uint16_t flags;    // ins[10] | 1 (obj[0]): OBJ_*; 0x10: drawn in every camera
-    uint16_t attr;     // ins[12] (obj+0x10)
+    uint16_t flags_hi; // its upper half (obj+2, member 1): OBJ_HI_*
+    uint16_t attr;     // ins[12] (obj+0x10): OBJ_ATTR_*
+    uint8_t anim, hold, frames; // ins[3] - ins[5]: 0x82 = palettes in a loop, ticks each, how many
+    uint8_t tick;
+    uint8_t shape;     // ins[8] (obj+0x10e): type 1, which tiles its surface has (water_shapes)
     int16_t pos[3], dir[3];
     int16_t box_ofs[3];     // its collision box: the middle from pos (x, y, z; ins[26], [28], [30])
     uint16_t box_half[3];   // ... and half its size (x, y, z; ins[32], [34], [36])
@@ -143,6 +173,11 @@ static struct {
 #define OBJ_NO_WALLS 0x0008     // the room's boxes do not stop it (FUN_80048e00)
 #define OBJ_PUSHABLE 0x0080     // Leon pushes it (FUN_80033b10)
 #define OBJ_CLIMBABLE 0x0100    // he climbs onto it (FUN_80035a2c)
+#define OBJ_HI_HIDDEN 0x0008    // not drawn, by the script (member 1; 0x80033fd8, characters 0x8002679c)
+#define OBJ_HI_APART 0x0020     // two with it do not stop each other (0x80034e00; 112's boxes)
+// obj+0x10
+#define OBJ_ATTR_BLEND 0x02     // its semi-transparent texels blend, the way bits 2-3 say:
+#define OBJ_BLEND(attr) ((attr) >> 2 & 3) // 0 half and half, 1 added, 2 subtracted, 3 a quarter added
 static Model rbj_enemy[MAX_ENEMIES];  // the room's animations per enemy slot (Kendo in 101)
 static Masks masks;
 static int have_masks;
@@ -163,6 +198,7 @@ static int room_count;
 static const Aot *near_aot;         // trigger the action button would activate
 static uint32_t pending_keys;       // keys pressed since the last game tick
 static int game_tick_acc;           // accumulates GAME_HZ per DS frame
+static uint8_t slow_motion;         // 2 / 3: every other DS frame counts (0x800d76ca = 4 VSyncs a frame)
 static const char *message_text;    // open message, NULL = none
 static uint8_t lock_open[128];      // door locks opened (key id & 0x7F)
 static SaveSlot saves[SAVE_SLOTS];  // re2ds.sav as last read
@@ -200,6 +236,7 @@ static struct {
     uint8_t aim_raised;       // weapon up (phase 1 of pl_move_05_aim)
     uint8_t aim_posture;      // 0 straight, 1 up, 2 down
     int8_t aim_target;        // enemy the auto-aim turns to, -1 none
+    uint8_t aim_change;       // DS frames left to turn to another one (phase 5, 0x800424d0)
     int32_t aim_x, aim_z;
     uint8_t shot;             // fired this tick (zombies hear it)
     uint8_t fire_held;        // R + A held (continuous fire)
@@ -210,6 +247,19 @@ static struct {
     uint8_t hurt_ticks;       // ... for this many ticks
     uint8_t hurt_angled;      // ... or away from a damage area (SCE_DAMAGE), at hurt_angle
     int16_t hurt_angle;
+    uint8_t down_face;        // ... on his face: each key takes 3 off, else 5
+    uint8_t down;             // ST_HURT: knocked down, the step (0 = just hurt), see down_tick
+    int16_t down_time;        // ... frames he lies there
+    int16_t down_speed;       // ... thrown so far a tick along his facing
+    int16_t down_first;       // ... the enemy's moves for him: the first in player.set
+    int8_t down_by;           // ... who threw him: the enemy's slot (game_player_tossed)
+    PlayerFling fling;        // ... thrown by the alligator or Mr. X (game_player_flung)
+    uint8_t zone;             // the last AOT he was in (obj+0x0b, member 9)
+    uint8_t type;             // who is played (obj+8, member 6): VAR_PLAYER_TYPE at the door (player_change)
+    int16_t member[4];        // members 0x17-0x1a (obj+0x1d4-0x1da), the scripts' own use
+    uint16_t status;          // bits 12-15 of obj+0x10e (member 7), as the scripts leave them
+    uint16_t flags, flags_hi; // obj+0 (members 0 / 1) as the scripts left it: CHAR_* (enemy.h)
+    uint8_t lock;             // obj+0x1d3 (member 0x2b) as a script set it: 0x80 nothing can hit him
     int16_t water;            // the surface of the water he stands in (SCE_WATER), 0 none
     int32_t prev_x, prev_z;   // where he stood a tick ago (obj+0x4a / 0x4e: the side he meets an object from)
     uint8_t poison;           // poisoned (0x800c7a0c) ...
@@ -218,14 +268,24 @@ static struct {
     uint8_t push_step;        // ST_PUSH (pl_move_0a): obj+6
     uint8_t pushing;          // an object gave way this tick (0x800c77d4 & 0x2000)
     uint8_t push_grace;       // ticks he keeps pushing without it (the move's loop has a still frame)
+    uint8_t pool;             // dead: ticks his shadow has grown into a pool (routine 7, 0x8003ce98)
     Plc plc;                  // the room script moves him (ST_SCRIPT)
 } player;
 #define PLAYER_HP 200
+int game_player_max_hp(void) { return player.type == PLAYER_TOFU ? 400 : PLAYER_HP; } // obj+0x162 (0x80038e74)
 
 // Fine / Caution / Danger as the PS1 works it out (hp < 101 or poisoned, hp < 21: 0x8003979c)
 static int health_level(void) { return player.hp < 21 ? 2 : player.hp < 101 || player.poison ? 1 : 0; }
 
-static void *voice_bank;            // Leon's voice (CORE00, PS1 bank 4)
+int game_player_type(void) { return player.type; }
+
+static void *voice_bank;            // the player's voice (CORE00, Ada's CORE0E; PS1 bank 4)
+static void *weapon_bank;         // ARMSnn (PS1 bank 1): the shot is sound 0
+
+static void room_sound(int sound) // heard the same everywhere
+{
+    sound_play(room_bank, sound, 110, 64);
+}
 static void *enemy_bank;            // the room's enemy sounds (ENEMSE set, bank 3)
 static void *partner_bank;          // ARMS02 for the partner's shots, loaded at her first
 static uint8_t *enemy_pairs;        // voice kind pairs per set (enemse2ds.py)
@@ -245,8 +305,36 @@ static uint8_t *enemy_pairs;        // voice kind pairs per set (enemse2ds.py)
 //            game starts
 // The PS1 draws the picture as a 16 x 16 grid that ripples; here it fades in.
 enum { DIE_OFF, DIE_WAIT, DIE_FLASH, DIE_ORBIT, DIE_PICTURE, DIE_FADE };
-#define DIE_DELAY 95
-#define DIE_ORBIT_TICKS 91          // row field 20
+// Who killed him (0x800c79a8, set with 0x800c77b4 & 0x100): only the kills with a scene of their
+// own name him, a plain blow does not. type 0 = nobody
+static struct { int16_t slot, type, later; } killer;
+// by the killer's type (0x80193550): the wait before the flash (0x8019338c) and the free camera
+// (0x801933ac). The first form of 0x34 comes as 0x134: its own wait, 0x33's camera
+typedef struct {
+    uint8_t type;
+    int16_t wait, radius, shrink, rise;
+    int16_t spin_same, angle_same;  // Leon and his killer look the same way ...
+    int16_t spin_face, angle_face;  // ... or not
+    int16_t eye, ticks;             // eye height over the point it circles, how long
+    uint8_t whose, bone;            // that point: a part of Leon (0) or of his killer (1)
+} DieRow;
+static const DieRow die_rows[] = {
+    { 0x00, 180, 3000, 8, -5, 2, 600, 2, 1500, -1000, 91, 0, 0 },    // any other
+    { 0x10, 95, 3000, 8, -5, 2, 600, 2, 1500, -1000, 91, 0, 0 },     // zombies
+    { 0x22, 10, 3500, 8, -4, 7, 0, -7, 2048, -1000, 96, 0, 0 },
+    { 0x20, 90, 3500, 10, 20, 4, 600, -4, 1500, -600, 86, 0, 2 },
+    { 0x30, 145, 3000, 8, 2, 4, 600, -4, 1500, -600, 150, 0, 1 },
+    { 0x27, 145, 3000, 8, 2, 4, 600, -4, 1500, -600, 120, 0, 8 },
+    { 0x2e, 0, 3000, 8, 2, 4, 600, -4, 1500, -600, 120, 0, 8 },
+    { 0x33, 84, 3600, 8, 2, 4, 600, -4, 1500, -600, 86, 0, 0 },
+    { 0x31, 81, 3000, -6, 8, 8, 600, -8, 1500, -600, 82, 0, 0 },
+    { 0x23, 0, 4000, 8, -10, 12, 600, 12, 1500, -2000, 75, 0, 0 },
+    { 0x2a, 0, 3000, 8, -10, 2, 600, 2, 1500, -600, 83, 0, 0 },
+    { 0x2b, 90, 3000, 8, -10, 2, 600, 2, 1500, -600, 81, 0, 0 },
+    { 0x34, 95, 3500, 8, -10, 2, 600, 2, 1500, -600, 81, 0, 0 },
+    { 0x36, 100, 8600, 4, -10, 2, 2148, -2, 1948, 1800, 85, 1, 0 },
+    { 0x24, 10, 3500, 8, -4, 7, 0, -7, 2048, -1000, 96, 0, 0 },
+};
 #define DIE_SCREEN 290              // projection distance of the free camera (not traced)
 static struct {
     int step, t;
@@ -256,6 +344,9 @@ static struct {
     int32_t rise, rise_acc;         // 0x80193700 / 36: eye height speed (-Y is up)
     int32_t eye[3], at[3];          // 0x8019370c, 0x80193718
     int ambient, light[3];          // the room light the PS1 changes (obj + 4, + 10)
+    int partner;                    // the partner died (0x80193734): the camera circles her
+    int lone;                       // no killer is named: a slow flash, then the picture at once
+    const DieRow *row;
 } die;
 static RoomCamera die_cam;          // the free camera while die.step >= DIE_ORBIT
 static uint16_t die_palette[256];
@@ -339,12 +430,34 @@ static void textures_rebuild(void)
     enemy_shadow_init();
 }
 
+// The files of who is played (PS1: PLD numbers 0x8009c350; tools/build_assets.sh). Leon's clothes 4
+// and 6 (from room 410 on, the bandage) are the meshes of 0 and 2 with another picture; 8 and 10 are
+// those chosen in room 208.
+static const char *player_model(void)
+{
+    switch (player.type) {
+    case 2: case 6: return "pl02";
+    case 8: return "pl08";
+    case 10: return "pl0a";
+    case PLAYER_ADA: return "pl0e";
+    case PLAYER_HUNK: return "pl0c";
+    case PLAYER_TOFU: return "pl0d";
+    }
+    return "leon";
+}
+static const char *player_picture(void) { return player.type == 4 ? "pl04" : player.type == 6 ? "pl06" : player_model(); }
+
+static int leon_tex_item = -1;      // the weapon whose texture belongs on his page, -1 none yet
+static void apply_weapon_texture(int item);
+
 static void upload_leon_textures(void)
 {
     uint32_t size;
-    uint8_t *tex = asset_load("nitro:/model/leon_tex.bin", &size);
+    char path[40];
+    snprintf(path, sizeof(path), "nitro:/model/%s_tex.bin", player_picture());
+    uint8_t *tex = asset_load(path, &size);
     if (!tex)
-        fatal("model/leon_tex.bin missing");
+        fatal(path);
     // Texture and palette uploads use DMA, which reads RAM, not the CPU cache.
     DC_FlushRange(tex, size);
     int pages = leon.header->num_pages;
@@ -352,16 +465,73 @@ static void upload_leon_textures(void)
     for (int p = 0; p < pages; p++) {
         const uint8_t *page = tex + p * (512 + TEX_PAGE_WIDTH * TEX_PAGE_HEIGHT);
         glBindTexture(0, leon_tex[p]);
-        glTexImage2D(0, 0, GL_RGB256, TEXTURE_SIZE_128, TEXTURE_SIZE_256, 0, TEXGEN_TEXCOORD, page + 512);
+        glTexImage2D(0, 0, GL_RGB256, TEXTURE_SIZE_128, TEXTURE_SIZE_256, 0,
+                     TEXGEN_TEXCOORD | (*(const uint16_t *)page ? 0 : GL_TEXTURE_COLOR0_TRANSPARENT), page + 512);
         glColorTableEXT(0, 0, 256, 0, 0, (const uint16_t *)page);
     }
     asset_free(tex);
+    if (leon_tex_item >= 0) // after a door the page is the PLD's again
+        apply_weapon_texture(leon_tex_item);
+}
+
+// The brightness of the shown background's colours, for water_alphas; view_count: the views so far
+static uint8_t bg_level[256];
+static int view_count;
+
+// The view with a picture above it, in the vblank that shows the 3D frame just drawn: a scene moves
+// Leon and the picture in the same tick. 48 KB, about 3.3 ms, well inside the vblank.
+static int lower_menu;               // a menu covers the lower screen (game_lower_menu)
+static uint16_t view_palette[256];   // ... and these are the covered picture's colours
+
+static void pan_show(void)
+{
+    if (!pan.due || lower_menu)
+        return;
+    pan.due = 0;
+    int rows = (pan.scroll * BG_HEIGHT + 120) / 240; // of the picture above
+    if (rows)
+        dmaCopy(pan.above + (BG_HEIGHT - rows) * BG_WIDTH, BG_GFX, rows * BG_WIDTH);
+    if (rows < BG_HEIGHT)
+        dmaCopy(bg_ram, (uint8_t *)BG_GFX + rows * BG_WIDTH, (BG_HEIGHT - rows) * BG_WIDTH);
+    for (int i = 1; i < 256; i++)
+        BG_PALETTE[i] = pan.palette[i];
+}
+
+static void pan_free(void)
+{
+    asset_free(pan.above);
+    pan.above = NULL;
+    pan.due = 0;
+}
+
+static void pan_load(int cam, const uint16_t *palette)
+{
+    char path[64];
+    snprintf(path, sizeof(path), "nitro:/bg/%s_cam%02d_up.bin", bg_prefix, cam);
+    uint8_t *packed = asset_load(path, NULL);
+    pan.above = packed ? asset_alloc(BG_WIDTH * BG_HEIGHT) : NULL;
+    if (pan.above) {
+        decompress(packed, pan.above, LZ77);
+        DC_FlushRange(pan.above, BG_WIDTH * BG_HEIGHT);
+        memcpy(pan.palette, palette, sizeof(pan.palette));
+        pan.due = 1;
+    }
+    asset_free(packed);
+}
+
+void game_background_scroll(int rows)
+{
+    rows = rows < 0 ? 0 : rows > 240 ? 240 : rows;
+    if (pan.above && rows != pan.scroll)
+        pan.due = 1;
+    pan.scroll = rows;
 }
 
 // background, masks and the first 3D frame of camera cam
 static void show_camera_view(int cam)
 {
     char path[64];
+    pan_free();
 
     // Background: unpack into the hidden buffer; it is shown at the end,
     // together with the first 3D frame of the new camera.
@@ -372,9 +542,14 @@ static void show_camera_view(int cam)
         snprintf(path, sizeof(path), "nitro:/bg/%s_cam00.bin", bg_prefix);
         bg = asset_load(path, NULL);
     }
-    if (!bg || bg->magic != BG_MAGIC)
+    if (!bg || (bg->magic != BG_MAGIC && bg->magic != BG_MAGIC_UP))
         fatal(path);
     decompress(bg + 1, bg_ram, LZ77);
+    if (bg->magic == BG_MAGIC_UP)
+        pan_load(cam, bg->palette);
+    for (int i = 0; i < 256; i++) // (entry 0 is shown black)
+        bg_level[i] = i ? (bg->palette[i] & 31) + (bg->palette[i] >> 5 & 31) + (bg->palette[i] >> 10 & 31) : 0;
+    view_count++;
     // a camera cut stops the main loop for a few frames (reading and
     // unpacking); the music then caught up with the frames at once and its
     // notes stumbled (the main hall cuts often): it keeps up between the steps
@@ -401,12 +576,17 @@ static void show_camera_view(int cam)
     // new view now and flip the background in the same vblank, otherwise
     // Leon and the enemies stand at their old screen positions on the new
     // background until the next frame (or while the masks above load).
-    render_frame();
     DC_FlushRange(bg_ram, BG_BYTES);
+    if (pan.due) { // the script sets the pan only after the cut: with the next frame (pan_show)
+        asset_free(bg);
+        return;
+    }
+    render_frame();
     swiWaitForVBlank();
-    dmaCopy(bg_ram, BG_GFX, BG_BYTES); // well inside the vblank (~4.5 ms)
+    if (!lower_menu) // else game_lower_menu shows it
+        dmaCopy(bg_ram, BG_GFX, BG_BYTES); // well inside the vblank (~4.5 ms)
     for (int i = 1; i < 256; i++)
-        BG_PALETTE[i] = bg->palette[i];
+        (lower_menu ? view_palette : BG_PALETTE)[i] = bg->palette[i];
     asset_free(bg);
 }
 
@@ -417,11 +597,21 @@ static void set_camera(int cam)
     show_camera_view(cam);
 }
 
+static void delete_object_texture(int i)
+{
+    if (obj_look[i].solid)
+        glDeleteTextures(1, &obj_tex[i]);
+    int frames = obj_look[i].palettes ? obj_look[i].palettes : obj_look[i].veils;
+    if (frames)
+        glDeleteTextures(frames, obj_look[i].frame);
+    memset(&obj_look[i], 0, sizeof(obj_look[i]));
+}
+
 static void free_objects(void)
 {
     for (int i = 0; i < obj_tex_count; i++)
         if (obj_tex_state[i] == 1)
-            glDeleteTextures(1, &obj_tex[i]);
+            delete_object_texture(i);
     if (obj_data)
         asset_free(obj_data);
     obj_data = NULL;
@@ -460,29 +650,213 @@ static void load_objects(int stage, int id)
 
 static const uint8_t *object_entry(int n) { return obj_data + 8 + 8 * obj_tex_count + 8 * n; }
 
-static void upload_object_texture(int i)
+// One texture of a room object into VRAM; 0 = no room
+static int object_image(int *tex, int format, int w, int h, int params, const void *texels, const uint16_t *pal, int colours)
 {
+    glGenTextures(1, tex);
+    glBindTexture(0, *tex);
+    if (!glTexImage2D(0, 0, format, texture_size(w), texture_size(h), 0, TEXGEN_TEXCOORD | params, texels)) {
+        glDeleteTextures(1, tex);
+        return 0;
+    }
+    glColorTableEXT(0, 0, colours, 0, 0, pal);
+    return 1;
+}
+
+// A palette entry as the PS1 draws it: nothing (0x0000), solid, or blended (bit 15, only with
+// OBJ_ATTR_BLEND). The DS has an alpha instead of the PS1's four ways: what is subtracted is a black
+// veil that is right over a background of brightness OBJ_BACK_DARK (water_alphas thins it where it
+// is brighter), what is added light with the alpha that is right over OBJ_BACK_LIT (of 31).
+// Measured over every view of the water: about 1 of 31 off on average (drawn solid, as before: 5).
+#define OBJ_BACK_DARK 8
+#define OBJ_BACK_LIT 8
+static int veil_alpha(uint16_t c, int blend, uint16_t *colour)
+{
+    int r = c & 31, g = c >> 5 & 31, b = c >> 10 & 31, max = r > g ? r : g, alpha;
+    max = b > max ? b : max;
+    *colour = 0;
+    if (blend == 2) {
+        alpha = (r + g + b) * 31 / (3 * OBJ_BACK_DARK);
+    } else {
+        alpha = max * 31 / ((31 - OBJ_BACK_LIT) * (blend == 3 ? 4 : 1));
+        if (max)
+            *colour = (r * 31 / max) | (g * 31 / max) << 5 | (b * 31 / max) << 10;
+    }
+    return alpha > 31 ? 31 : alpha;
+}
+
+static int nearest_hue(uint16_t *hues, int *count, uint16_t c)
+{
+    int best = 0, dist = 1 << 20;
+    for (int i = 0; i < *count; i++) {
+        int dr = (hues[i] & 31) - (c & 31), dg = (hues[i] >> 5 & 31) - (c >> 5 & 31), db = (hues[i] >> 10) - (c >> 10);
+        int d = dr * dr + dg * dg + db * db;
+        if (d < dist)
+            best = i, dist = d;
+    }
+    if (dist > 12 && *count < 8) {
+        best = (*count)++;
+        hues[best] = c;
+    }
+    return best;
+}
+
+// The veils of texture i: an A5I3 texture per frame. Large ones are halved: 32 KB for all frames.
+#define VEIL_BYTES (32 * 1024)
+static int upload_veils(int i, const uint8_t *px, const uint16_t *pal, int w, int h, int blend, int frames)
+{
+    int stride = w, wrap = 0, shift = 0;
+    if (w == 128 && h == 128) { // the water's picture often repeats after 64 texels
+        wrap = 1;
+        for (int y = 0; y < 125 && wrap; y++) // (what the faces do not reach is not in the file)
+            for (int x = 0; x < 125; x++)
+                if (px[y * 128 + x] != px[(y & 63) * 128 + (x & 63)]) {
+                    wrap = 0;
+                    break;
+                }
+        if (wrap)
+            w = h = 64;
+    }
+    while (((w * h) >> (2 * shift)) * frames > VEIL_BYTES)
+        shift++;
+    int vw = w >> shift, vh = h >> shift, n = 1 << shift;
+    int level = 0;
+    for (int k = 0; k < w * h; k++) {
+        uint16_t c = pal[px[(k / w) * stride + k % w]];
+        level += c & 0x8000 ? (c & 31) + (c >> 5 & 31) + (c >> 10 & 31) : 0;
+    }
+    if (vw < 8 || vh < 8 || obj_tex_used + vw * vh * frames > OBJ_TEX_BUDGET)
+        return 0;
+    uint8_t *out = malloc(vw * vh);
+    if (!out)
+        return 0;
+    static uint16_t hues[8] __attribute__((aligned(4))); // (DMA does not reach the stack)
+    memset(hues, 0, sizeof(hues));
+    int count = 0, done = 0;
+    for (; done < frames; done++) {
+        uint8_t alpha[256] = { 0 }, hue[256] = { 0 };
+        for (int k = 0; k < (frames > 1 ? 16 : 256); k++) {
+            uint16_t c = pal[16 * done + k], colour;
+            if (!(c & 0x8000))
+                continue; // clear, or in the solid part
+            alpha[k] = veil_alpha(c, blend, &colour);
+            if (alpha[k])
+                hue[k] = nearest_hue(hues, &count, colour);
+        }
+        for (int y = 0; y < vh; y++)
+            for (int x = 0; x < vw; x++) {
+                int sum = 0, best = 0;
+                for (int v = 0; v < n; v++)
+                    for (int u = 0; u < n; u++) {
+                        int k = px[((y << shift) + v) * stride + (x << shift) + u];
+                        sum += alpha[k];
+                        if (alpha[k] >= alpha[best])
+                            best = k;
+                    }
+                out[y * vw + x] = ((sum + n * n / 2) >> (2 * shift)) << 3 | hue[best];
+            }
+        DC_FlushRange(out, vw * vh);
+        DC_FlushRange(hues, sizeof(hues));
+        if (!object_image(&obj_look[i].frame[done], GL_RGB8_A5, vw, vh,
+                          wrap ? GL_TEXTURE_WRAP_S | GL_TEXTURE_WRAP_T : 0, out, hues, 8))
+            break;
+    }
+    free(out);
+    if (done < frames) {
+        if (done)
+            glDeleteTextures(done, obj_look[i].frame);
+        return 0;
+    }
+    // (a later frame's new colours are missing in the palettes of the frames before)
+    for (int f = 0; f < frames; f++) {
+        glBindTexture(0, obj_look[i].frame[f]);
+        glColorSubTableEXT(0, 0, 8, 0, 0, hues);
+    }
+    obj_look[i].veils = frames;
+    obj_look[i].shift = shift;
+    obj_look[i].level = level / (w * h);
+    obj_tex_used += vw * vh * frames;
+    return 1;
+}
+
+// The texture of model n. A model with OBJ_ATTR_BLEND lets the background through where its colours
+// have bit 15 (water, glass, light), and one with ins[3] = 0x82 walks through palettes of 16 colours
+// that lie one after another in its CLUT row (FUN_8003353c copies them to the one it is drawn with).
+static void upload_object_texture(int n)
+{
+    int i = object_entry(n)[0] | object_entry(n)[1] << 8;
     if (i >= obj_tex_count || obj_tex_state[i])
         return;
     const uint8_t *e = obj_data + 8 + 8 * i;
-    int w = e[0] | e[1] << 8, h = e[2] | e[3] << 8;
-    if (obj_tex_used + w * h + 512 > OBJ_TEX_BUDGET) {
-        obj_tex_state[i] = 2;
-        return;
-    }
-    const uint8_t *tex = obj_data + rd32(e + 4);
+    int w = e[0] | e[1] << 8, h = e[2] | e[3] << 8, size = w * h;
+    const uint8_t *tex = obj_data + rd32(e + 4), *px = tex + 512;
     const uint16_t *pal = (const uint16_t *)tex;
-    glGenTextures(1, &obj_tex[i]);
-    glBindTexture(0, obj_tex[i]);
-    if (!glTexImage2D(0, 0, GL_RGB256, texture_size(w), texture_size(h), 0,
-                      TEXGEN_TEXCOORD | (pal[0] ? 0 : GL_TEXTURE_COLOR0_TRANSPARENT), tex + 512)) {
-        glDeleteTextures(1, &obj_tex[i]);
+    int clear = pal[0] ? 0 : GL_TEXTURE_COLOR0_TRANSPARENT;
+    int blend = objects[n].attr & OBJ_ATTR_BLEND ? OBJ_BLEND(objects[n].attr) : -1;
+    int frames = objects[n].anim == 0x82 && objects[n].frames <= OBJ_FRAMES ? objects[n].frames : 1;
+    int solid = 0, veiled = 0;
+    for (int k = 0; k < size; k++) {
+        if (px[k] > 15)
+            frames = 1; // (room 204's has all 256 colours: not one the palettes are for)
+        if (pal[px[k]] & 0x8000)
+            veiled++;
+        else if (pal[px[k]])
+            solid++;
+    }
+    obj_tex_state[i] = 1;
+    memset(&obj_look[i], 0, sizeof(obj_look[i]));
+    obj_look[i].alpha = blend == 0 && veiled > solid ? 16 : 31;
+
+    if (blend > 0 && veiled && upload_veils(i, px, pal, w, h, blend, frames)) {
+        if (!solid)
+            return;
+        // the solid rest, without the veiled texels
+        uint8_t *rest = clear && obj_tex_used + size + 512 <= OBJ_TEX_BUDGET ? malloc(size) : NULL;
+        if (rest) {
+            for (int k = 0; k < size; k++)
+                rest[k] = pal[px[k]] & 0x8000 ? 0 : px[k];
+            DC_FlushRange(rest, size);
+            obj_look[i].solid = object_image(&obj_tex[i], GL_RGB256, w, h, clear, rest, pal, 256);
+            free(rest);
+        }
+        if (obj_look[i].solid) {
+            obj_tex_used += size + 512;
+            return;
+        }
+        obj_tex_used -= ((w >> obj_look[i].shift) * (h >> obj_look[i].shift)) * obj_look[i].veils;
+        delete_object_texture(i); // no room for both: solid as a whole
+        obj_look[i].alpha = 31;
+    } else if (blend > 0 && veiled && !solid) {
+        obj_tex_state[i] = 2; // better no water than a black floor
+        return;
+    }
+    if (frames > 1 && obj_tex_used + size / 2 + 32 * frames <= OBJ_TEX_BUDGET) {
+        uint8_t *half = malloc(size / 2);
+        if (half) {
+            for (int k = 0; k < size / 2; k++)
+                half[k] = px[2 * k] | px[2 * k + 1] << 4;
+            DC_FlushRange(half, size / 2);
+            obj_look[i].solid = object_image(&obj_tex[i], GL_RGB16, w, h, clear, half, pal, 16);
+            free(half);
+        }
+        if (obj_look[i].solid) {
+            glGenTextures(frames, obj_look[i].frame);
+            for (int f = 0; f < frames; f++) {
+                glBindTexture(0, obj_look[i].frame[f]);
+                glColorTableEXT(0, 0, 16, 0, 0, pal + 16 * f);
+            }
+            obj_look[i].palettes = frames;
+            obj_tex_used += size / 2 + 32 * frames;
+            return;
+        }
+    }
+    if (obj_tex_used + size + 512 <= OBJ_TEX_BUDGET)
+        obj_look[i].solid = object_image(&obj_tex[i], GL_RGB256, w, h, clear, px, pal, 256);
+    if (!obj_look[i].solid) {
         obj_tex_state[i] = 2;
         return;
     }
-    glColorTableEXT(0, 0, 256, 0, 0, pal);
-    obj_tex_state[i] = 1;
-    obj_tex_used += w * h + 512;
+    obj_tex_used += size + 512;
 }
 
 static int is_item_model(int n)
@@ -505,7 +879,7 @@ int game_free_object_textures(void)
         int tex = m[0] | m[1] << 8;
         if (tex >= obj_tex_count || obj_tex_state[tex] != 1 || is_item_model(n))
             continue;
-        glDeleteTextures(1, &obj_tex[tex]);
+        delete_object_texture(tex);
         obj_tex_state[tex] = 2;
         freed = 1;
     }
@@ -520,7 +894,7 @@ static void upload_objects(void)
     for (int pass = 0; pass < 2; pass++)
         for (int n = 0; n < obj_count; n++)
             if (objects[n].placed && !objects[n].hidden && is_item_model(n) == !pass)
-                upload_object_texture(object_entry(n)[0] | object_entry(n)[1] << 8);
+                upload_object_texture(n);
 }
 
 void game_object_set(const uint8_t *ins)
@@ -535,6 +909,10 @@ void game_object_set(const uint8_t *ins)
     objects[n].type = ins[2];
     objects[n].flags = (ins[10] | ins[11] << 8) | OBJ_ON;
     objects[n].attr = ins[12] | ins[13] << 8;
+    objects[n].anim = ins[3];
+    objects[n].hold = ins[4];
+    objects[n].frames = ins[5];
+    objects[n].shape = ins[8];
     objects[n].parent = ins[7]; // 0x800516fc: the room, Leon, a character or an object
     objects[n].aot = 0xFF;
     for (int k = 0; k < 3; k++) {
@@ -548,14 +926,14 @@ void game_object_set(const uint8_t *ins)
 
 void game_espr_on(const uint8_t *ins) { roomfx_on(ins); }
 void game_espr3d_on(const uint8_t *ins) { roomfx_3d_on(ins); }
-void game_espr_kill(int id, int type) { roomfx_kill(id, type); }
+void game_espr_kill(int id, int type, int kind, int index) { roomfx_kill(id, type, kind, index); }
 void game_enemy_part_set(int slot, int part, int field, int value) { enemy_part_set(slot, part, field, value); }
-void game_enemy_part_fx(int slot, int part, int drop)
+void game_enemy_part_fx(int slot, const uint8_t *ins, int drop)
 {
     if (drop)
-        enemy_part_down(slot, part);
+        enemy_part_down(slot, ins);
     else
-        enemy_part_bomb(slot, part);
+        enemy_part_bomb(slot, ins);
 }
 void game_espr_on2(const uint8_t *ins, int is_3d) { roomfx_on2(ins, is_3d); }
 void game_espr_kill2(int handle) { roomfx_kill2(handle); }
@@ -577,7 +955,8 @@ void game_object_hide(int model)
 
 // The members of a room object (work_set 4; table 0x80010f00 of offsets into
 // the PS1 object): 0 its flags (OBJ_*: room 10C takes OBJ_PUSHABLE off a
-// statue that stands in its place), 6 the type, 9 the AOT it is in, 0x0a the
+// statue that stands in its place), 1 their upper half (OBJ_HI_*: 111 hides
+// some of its things by the camera), 6 the type, 9 the AOT it is in, 0x0a the
 // attribute, 0x0b-0x0d the position, 0x0e-0x10 the rotation, 0x11 the floor,
 // 0x1b the push counter, 0x20-0x25 the collision box (offset x, y, z, half
 // size x, y, z).
@@ -593,6 +972,8 @@ int game_object_member(int n, int member, int *value)
         return 0;
     if (member == 0x00)
         *value = objects[n].flags;
+    else if (member == 0x01)
+        *value = objects[n].flags_hi;
     else if (member == 0x06)
         *value = objects[n].type;
     else if (member == 0x09)
@@ -622,6 +1003,8 @@ void game_object_member_set(int n, int member, int value)
         return;
     if (member == 0x00)
         objects[n].flags = (uint16_t)value;
+    else if (member == 0x01)
+        objects[n].flags_hi = (uint16_t)value;
     else if (member == 0x06)
         objects[n].type = (uint8_t)value;
     else if (member == 0x09)
@@ -701,6 +1084,20 @@ static int character_place(int k, int32_t pos[3], int *dir)
     return 1;
 }
 
+// A point in the frame of character k (as character_place) in the room
+static int character_point(int k, const int32_t local[3], int32_t out[3])
+{
+    int32_t base[3], l[3] = { local[0], local[1], local[2] };
+    int dir;
+    if (!character_place(k, base, &dir))
+        return 0;
+    int32_t c = cosLerp(dir), s = sinLerp(dir);
+    out[0] = base[0] + ((c * l[0] + s * l[2]) >> 12);
+    out[1] = base[1] + l[1];
+    out[2] = base[2] + ((-s * l[0] + c * l[2]) >> 12);
+    return 1;
+}
+
 // The matrix of object n under what it hangs on (not a part: draw_attached)
 static void object_matrix(int n, int depth)
 {
@@ -716,6 +1113,139 @@ static void object_matrix(int n, int depth)
     object_local_matrix(n);
 }
 
+// The water (type 1): tiles of 1800 x 1800 in a grid, the ones its shape has (0x80096124 the grids,
+// 0x80096144 / 0x80096154 a bit mask per row: 0x8000 = the first column).
+#define TILE 1800
+static const struct {
+    uint8_t w, h;
+    uint16_t row;      // every row's mask, 0 = water_rows
+} water_shapes[15] = {
+    { 8, 7, 0 }, { 2, 4, 0xC000 }, { 2, 11, 0xC000 }, { 2, 5, 0xC000 }, { 11, 10, 0 },
+    { 2, 12, 0xC000 }, { 3, 11, 0xE000 }, { 2, 12, 0xC000 }, { 3, 13, 0xE000 }, { 3, 5, 0xE000 },
+    { 1, 2, 0x8000 }, { 1, 1, 0x8000 }, { 3, 14, 0xE000 }, { 4, 10, 0xF000 }, { 4, 8, 0xF000 },
+};
+static const uint16_t water_rows[2][10] = {
+    { 0x3F00, 0x3E00, 0x3C00, 0x7C00, 0x7C00, 0x7C00, 0xFC00 },                                 // shape 0
+    { 0x0600, 0x3FE0, 0x3FE0, 0x1F80, 0x1F80, 0x1F80, 0xFF80, 0xFF80, 0xF000, 0xF000 },         // shape 4
+};
+
+// Translucent polygons have their own ids: the DS does not blend two of one id with each other
+#define OBJ_POLY_ID 36 // .. 39 (the enemies' end at 35, the effects begin at 40)
+
+// How dense the water's black veil has to be on each tile. The PS1 takes a fixed amount from every
+// colour, so that dark water turns black and the lights on it only lose a little; a veil takes a
+// share. This one comes closest (least squares) over what the picture shows under the tile.
+#define WATER_SURFACES 4
+#define WATER_TILES 110
+static struct { int view, object; uint8_t alpha[WATER_TILES]; } water_views[WATER_SURFACES];
+
+static const uint8_t *water_alphas(int n, int level, const int16_t (*middle)[2], int tiles)
+{
+    int slot = n % WATER_SURFACES;
+    if (water_views[slot].view == view_count && water_views[slot].object == n)
+        return water_views[slot].alpha;
+    water_views[slot].view = view_count;
+    water_views[slot].object = n;
+    const RoomCamera *c = &room.cameras[cur_cam];
+    float f[3], len = 0;
+    for (int k = 0; k < 3; k++) {
+        f[k] = (float)(c->to[k] - c->from[k]);
+        len += f[k] * f[k];
+    }
+    float flat = sqrtf(f[0] * f[0] + f[2] * f[2]);
+    len = sqrtf(len);
+    if (flat < 1)
+        flat = 1; // straight down
+    // the camera's axes * 1024: forward, right, down (+y)
+    int fx = f[0] * 1024 / len, fy = f[1] * 1024 / len, fz = f[2] * 1024 / len;
+    int rx = f[2] * 1024 / flat, rz = -f[0] * 1024 / flat;
+    int dx = -fy * rz / 1024, dy = (fz * rx - fx * rz) / 1024 * -1, dz = fy * rx / 1024;
+    if (dy < 0)
+        dx = -dx, dy = -dy, dz = -dz;
+    int scale = c->screen * 4 / 5; // 320 x 240 on 256 x 192
+    for (int i = 0; i < tiles; i++) {
+        int32_t squares = 0, taken = 0;
+        for (int s = 0; s < 36; s++) {
+            int x = objects[n].pos[0] + middle[i][0] + (s % 6 * 2 - 5) * (TILE / 12) - c->from[0];
+            int y = objects[n].pos[1] - c->from[1];
+            int z = objects[n].pos[2] + middle[i][1] + (s / 6 * 2 - 5) * (TILE / 12) - c->from[2];
+            int depth = (x * fx + y * fy + z * fz) / 1024;
+            if (depth < 64)
+                continue;
+            int sx = 128 + (x * rx + z * rz) / 1024 * scale / depth;
+            int sy = 96 + (x * dx + y * dy + z * dz) / 1024 * scale / depth;
+            if (sx < 0 || sx > 255 || sy < 0 || sy > 191)
+                continue;
+            int b = bg_level[((const uint8_t *)bg_ram)[sy * 256 + sx]];
+            squares += b * b;
+            taken += b * (b < level ? b : level);
+        }
+        int back = taken ? level * squares / taken : 0; // the brightness the veil would be right for
+        if (back < 3 * OBJ_BACK_DARK)
+            back = 3 * OBJ_BACK_DARK;
+        if (back > 3 * 20)
+            back = 3 * 20;
+        water_views[slot].alpha[i] = 31 * 3 * OBJ_BACK_DARK / back;
+    }
+    return water_views[slot].alpha;
+}
+
+// FUN_8002e3f4: only the tiles whose middle lies in the view area of the shown camera. (The PS1 also
+// cuts the tile under every character into 13 pieces - mizu_div_set, FUN_8002e8a0 - so that its
+// sorting puts each piece before or behind the legs. The DS has a depth buffer.)
+static void draw_water(int n, int level)
+{
+    int s = objects[n].shape, turn = objects[n].dir[1] >> 10 & 3, tiles = 0;
+    static int16_t corner[WATER_TILES][2], middle[WATER_TILES][2];
+    for (int z = 0; z < water_shapes[s].h; z++) {
+        int row = water_shapes[s].row ? water_shapes[s].row : water_rows[s != 0][z];
+        for (int x = 0; x < water_shapes[s].w; x++) {
+            if (!(row & 0x8000 >> x))
+                continue;
+            int mx = x * TILE + TILE / 2, mz = z * TILE + TILE / 2;
+            corner[tiles][0] = x * TILE;
+            corner[tiles][1] = z * TILE;
+            middle[tiles][0] = turn == 0 ? mx : turn == 1 ? mz : turn == 2 ? -mx : -mz;
+            middle[tiles][1] = turn == 0 ? mz : turn == 1 ? -mx : turn == 2 ? -mz : mx;
+            tiles++;
+        }
+    }
+    const uint8_t *alpha = water_alphas(n, level, middle, tiles);
+    for (int i = 0; i < tiles; i++) {
+        if (!in_view_area(cur_cam, objects[n].pos[0] + middle[i][0], objects[n].pos[2] + middle[i][1]))
+            continue;
+        int x = corner[i][0], z = corner[i][1];
+        glPolyFmt(POLY_ALPHA(alpha[i]) | cull_models | POLY_ID(OBJ_POLY_ID + n % 4));
+        glBegin(GL_QUADS);
+        glTexCoord2t16(inttot16(63), inttot16(63));
+        glVertex3v16(x, 0, z);
+        glTexCoord2t16(inttot16(63), 0);
+        glVertex3v16(x, 0, z + TILE);
+        glTexCoord2t16(0, 0);
+        glVertex3v16(x + TILE, 0, z + TILE);
+        glTexCoord2t16(0, inttot16(63));
+        glVertex3v16(x + TILE, 0, z);
+        glEnd();
+    }
+}
+
+static void draw_object_faces(int n, uint32_t list, int water, int level)
+{
+    if (water)
+        draw_water(n, level);
+    else
+        glCallList((const u32 *)(obj_data + list));
+}
+
+static void veil_matrix(int shift)
+{
+    glMatrixMode(GL_TEXTURE);
+    glLoadIdentity();
+    if (shift)
+        glScalef32(4096 >> shift, 4096 >> shift, 4096);
+    glMatrixMode(GL_MODELVIEW);
+}
+
 static void draw_objects(void)
 {
     if (!obj_data)
@@ -724,7 +1254,7 @@ static void draw_objects(void)
         const uint8_t *m = object_entry(n);
         uint32_t list = rd32(m + 4);
         int tex = m[0] | m[1] << 8;
-        if (!objects[n].placed || objects[n].hidden || !(objects[n].flags & OBJ_ON) || !list ||
+        if (!objects[n].placed || objects[n].hidden || !(objects[n].flags & OBJ_ON) || (objects[n].flags_hi & OBJ_HI_HIDDEN) || !list ||
             tex >= obj_tex_count || obj_tex_state[tex] != 1)
             continue;
         // the PS1 (FUN_80033f70) draws a room object only while it stands in
@@ -735,10 +1265,29 @@ static void draw_objects(void)
             continue;
         if (object_on_part(n))
             continue; // drawn with that part (draw_attached)
+        int frame = objects[n].hold ? objects[n].tick / objects[n].hold : 0;
+        // the water's tiles all show the first 64 x 64 texels (204's model of type 1 is something else)
+        int water = objects[n].type == 1 && objects[n].shape < 15 && obj_look[tex].veils;
         glPushMatrix();
         object_matrix(n, 0);
-        glBindTexture(0, obj_tex[tex]);
-        glCallList((const u32 *)(obj_data + list));
+        if (obj_look[tex].solid) {
+            glBindTexture(0, obj_tex[tex]);
+            if (obj_look[tex].palettes) {
+                glAssignColorTable(0, obj_look[tex].frame[frame % obj_look[tex].palettes]);
+                glBindTexture(0, obj_tex[tex]);
+            }
+            if (obj_look[tex].alpha < 31)
+                glPolyFmt(POLY_ALPHA(obj_look[tex].alpha) | cull_models | POLY_ID(OBJ_POLY_ID + n % 4));
+            draw_object_faces(n, list, 0, 0);
+        }
+        if (obj_look[tex].veils) {
+            glBindTexture(0, obj_look[tex].frame[frame % obj_look[tex].veils]);
+            glPolyFmt(POLY_ALPHA(31) | cull_models | POLY_ID(OBJ_POLY_ID + n % 4));
+            veil_matrix(obj_look[tex].shift);
+            draw_object_faces(n, list, water, obj_look[tex].level);
+            veil_matrix(0);
+        }
+        glPolyFmt(POLY_ALPHA(31) | cull_models | POLY_ID(1));
         glPopMatrix(1);
     }
 }
@@ -749,12 +1298,25 @@ static void draw_objects(void)
 static void model_colour(void);
 static void load_lights(int stage, int id);
 
+static void draw_torn_head(int who, int bone);
+
+static uint64_t carriers; // who has an object on a part (bit = who), worked out once a frame
+
+static void find_carriers(void)
+{
+    carriers = 0;
+    for (int n = 0; obj_data && n < obj_count; n++)
+        if (object_on_part(n))
+            carriers |= 1ull << ((objects[n].parent & 0xC0) == 0x40 ? 0 : objects[n].parent & 0x3F);
+}
+
 void game_draw_attached(int who, int bone)
 {
-    if (!obj_data)
+    draw_torn_head(who, bone);
+    if (!(carriers >> who & 1))
         return;
     for (int n = 0; n < obj_count; n++) {
-        if (!objects[n].placed || objects[n].hidden || !(objects[n].flags & OBJ_ON) || !object_on_part(n) ||
+        if (!objects[n].placed || objects[n].hidden || !(objects[n].flags & OBJ_ON) || (objects[n].flags_hi & OBJ_HI_HIDDEN) || !object_on_part(n) ||
             (objects[n].part & 0x7F) != bone)
             continue;
         int k = (objects[n].parent & 0xC0) == 0x40 ? 0 : objects[n].parent & 0x3F;
@@ -763,8 +1325,8 @@ void game_draw_attached(int who, int bone)
         const uint8_t *m = object_entry(n);
         uint32_t list = rd32(m + 4);
         int tex = m[0] | m[1] << 8;
-        if (!list || tex >= obj_tex_count || obj_tex_state[tex] != 1)
-            continue;
+        if (!list || tex >= obj_tex_count || obj_tex_state[tex] != 1 || !obj_look[tex].solid)
+            continue; // (nothing anybody holds is see-through)
         glPushMatrix();
         object_local_matrix(n);
         glBindTexture(0, obj_tex[tex]);
@@ -773,6 +1335,41 @@ void game_draw_attached(int who, int bone)
         glPopMatrix(1);
     }
 }
+
+// The room's animation sets: slots with the same moves (room 301: Ben's and Ada's are Leon's, 102
+// has six alike) share one block
+static void free_room_sets(void)
+{
+    for (int i = 0; i < MAX_ENEMIES; i++) {
+        void *d = rbj_enemy[i].data;
+        rbj_enemy[i].data = NULL;
+        enemy_set_room_set(i, NULL);
+        if (!d || d == rbj.data)
+            continue;
+        for (int k = i + 1; k < MAX_ENEMIES; k++)
+            if (rbj_enemy[k].data == d)
+                rbj_enemy[k].data = NULL;
+        asset_free(d);
+    }
+    asset_free(rbj.data);
+    rbj.data = NULL;
+}
+
+static void share_room_set(int slot)
+{
+    Model *m = &rbj_enemy[slot];
+    for (int k = -1; k < slot; k++) {
+        const Model *o = k < 0 ? &rbj : &rbj_enemy[k];
+        if (!o->data || o->size != m->size || memcmp(o->data, m->data, m->size))
+            continue;
+        asset_free(m->data);
+        *m = *o;
+        return;
+    }
+}
+
+static void pick_enemy_bank(void);
+static void map_door(void);
 
 // Replaces the current room; returns 0 (and keeps the old one) if the file is
 // missing. The caller places the player and calls set_camera().
@@ -783,6 +1380,9 @@ static int load_room(int stage, int id)
     char path[48];
     snprintf(path, sizeof(path), "nitro:/room/room%d%02x0.bin", stage, id);
     Room next;
+#ifdef DEBUG_HEAP
+    asset_failed[0] = 0;
+#endif
     if (!room_load(&next, path))
         return 0;
     if (room.data)
@@ -792,20 +1392,32 @@ static int load_room(int stage, int id)
     cur_room = id;
     snprintf(bg_prefix, sizeof(bg_prefix), "room%d%02x", stage, id);
     cur_cam = -1;
+    pan_free();
+    pan.scroll = 0;
     scripted_boxes = 0;
+    // all of the old room goes before the first new file is read: loaded in between, the new ones
+    // left the heap in pieces, and in the laboratory (603, 604, 617) a large one found no place
     enemy_room_reset(); // the new room's scripts spawn its enemies
+    pick_enemy_bank();  // nobody there: none
     effect_clear();
     sound_bank_free(partner_bank);
     partner_bank = NULL;
+    door_bank_free();
+    voice_stop();
+    free_room_sets();
+    enemy_set_zones(NULL);
+    asset_free(room_zones);
+    room_zones = NULL;
+    free_objects();
+    roomfx_unload();
+    map_door();
     // room sound bank (the previous one may still play a short step: free it
     // only after the new one is loaded)
     void *old_bank = room_bank;
     snprintf(path, sizeof(path), "nitro:/sound/room%d%02x0.bin", stage, id);
     room_bank = sound_bank_load(path);
-    if (rbj.data)
-        asset_free(rbj.data);
-    rbj.data = NULL;
-    snprintf(path, sizeof(path), "nitro:/room/room%d%02x0_rbj.bin", stage, id);
+    // the extra modes have sets of their own, in five rooms (0x800187a0: mask bit 31 for bit 0)
+    snprintf(path, sizeof(path), "nitro:/room/room%d%02x0_rbj%s.bin", stage, id, flag_get(FLAG_EXTRA_MODE) ? "_x" : "");
     if (!model_load(&rbj, path) && rbj.data) {
         asset_free(rbj.data);
         rbj.data = NULL;
@@ -814,28 +1426,21 @@ static int load_room(int stage, int id)
     for (int k = 0; rbj_moves && k < 4; k++)
         rbj_moves = rbj.anims[RBJ_CLIMB + k].count == rbj_move_keys[k];
     for (int i = 0; i < MAX_ENEMIES; i++) {
-        enemy_set_room_set(i, NULL);
-        if (rbj_enemy[i].data)
-            asset_free(rbj_enemy[i].data);
-        rbj_enemy[i].data = NULL;
         if (i >= RBJ_SLOTS && i != PARTNER_SLOT)
             continue; // no room sets there: spare the file system the misses
         if (i == PARTNER_SLOT) // the partner's set (RBJ mask bit 1)
             snprintf(path, sizeof(path), "nitro:/room/room%d%02x0_rbj_p.bin", stage, id);
         else
             snprintf(path, sizeof(path), "nitro:/room/room%d%02x0_rbj_e%d.bin", stage, id, i);
-        if (model_load(&rbj_enemy[i], path))
+        if (model_load(&rbj_enemy[i], path)) {
+            share_room_set(i);
             enemy_set_room_set(i, &rbj_enemy[i]);
-        else if (rbj_enemy[i].data)
+        } else if (rbj_enemy[i].data)
             asset_free(rbj_enemy[i].data), rbj_enemy[i].data = NULL;
     }
-    voice_stop();
     voice_volume(120); // the room start's (FUN_8004f484)
     memset(&mirror, 0, sizeof(mirror));
     // path zones for the enemies (tools/blk2ds.py)
-    enemy_set_zones(NULL);
-    if (room_zones)
-        asset_free(room_zones);
     snprintf(path, sizeof(path), "nitro:/room/room%d%02x0_blk.bin", stage, id);
     room_zones = asset_load(path, NULL);
     enemy_set_zones(room_zones);
@@ -882,12 +1487,123 @@ static void build_hierarchy(void)
 // shakes (the train, the lift) and 0 0 at the end. The background layer is
 // scrolled and the 3D layer moved the same way after its projection.
 static int shake_x, shake_y;        // DS pixels
+static void game_shake_show(void)
+{
+    REG_BG3X = -shake_x << 8;       // the bitmap layer's reference point, 24.8
+    REG_BG3Y = -shake_y << 8;
+}
 void game_shake(int x, int y)
 {
     shake_x = x * 4 / 5;
     shake_y = y * 4 / 5;
-    REG_BG3X = -shake_x << 8;       // the bitmap layer's reference point, 24.8
-    REG_BG3Y = -shake_y << 8;
+    game_shake_show();
+}
+
+// Script opcodes 0x77-0x79 (0x80053ef4, 0x80053f40, 0x80053f98): single rows of the finished
+// picture moved to the left (0x8002a0ec copies a row of the frame buffer over itself) - the band
+// that runs down the monitor pictures of 507 and 601. The scripts give the rows anew every tick.
+// Here the background and the 3D layer are scrolled row by row in the horizontal blank. Not by
+// DMA: glCallList waits until all four channels rest, a repeating one never does.
+#define LINES_FRAMES 6              // without new rows for this long (menu, door, end) it stops
+static int8_t line_shift[2][SCREEN_HEIGHT]; // DS pixels per DS row: one shown, one being filled
+static const int8_t *volatile lines_shown = line_shift[0];
+static volatile uint8_t lines_left; // frames until it stops
+
+ITCM_CODE static void lines_hblank(void)
+{
+    int y = REG_VCOUNT + 1, shift = 0; // what is set now counts from the next row on
+    if (y == 263)
+        y = 0;
+    if (y > SCREEN_HEIGHT)
+        return;
+    if (y < SCREEN_HEIGHT)
+        shift = lines_shown[y];
+    else if (!--lines_left)
+        irqDisable(IRQ_HBLANK);
+    REG_BG0HOFS = shift;
+    REG_BG3X = (shift - shake_x) << 8;
+}
+
+static int8_t *lines_next(void) { return line_shift[lines_shown == line_shift[0]]; }
+
+void game_lines_begin(void) { memset(lines_next(), 0, SCREEN_HEIGHT); }
+
+void game_line(int row, int x)
+{
+    if (x >= 0) // 0x8002a110: only to the left
+        return;
+    int8_t *next = lines_next();
+    for (int y = row * 4 / 5; y <= row * 4 / 5 + 1 && y < SCREEN_HEIGHT; y++)
+        if ((y * 5 + 2) / 4 == row)
+            next[y] = (int8_t)((-x * 4 + 2) / 5);
+}
+
+void game_lines_end(void)
+{
+    lines_shown = lines_next();
+    lines_left = LINES_FRAMES;
+    irqSet(IRQ_HBLANK, lines_hblank); // (again each time: it may just have stopped itself)
+    irqEnable(IRQ_HBLANK);
+}
+
+// The menus (menu.c, options.c) take the lower screen from the game: they draw over the room's
+// picture, with the 3D layer off, unmoved and at full brightness. When they are done bg_ram, or the
+// view with the picture above it, comes back in the same vblank as the 3D layer.
+void game_lower_menu(int on)
+{
+    static uint32_t layers;
+    static uint16_t bright;
+    if (on == lower_menu)
+        return;
+    swiWaitForVBlank();
+    if (on) {
+        irqDisable(IRQ_HBLANK); // game_line's moved rows
+        lines_left = 0;
+        for (int i = 0; i < 256; i++)
+            view_palette[i] = BG_PALETTE[i];
+        layers = REG_DISPCNT & DISPLAY_BG0_ACTIVE;
+        bright = REG_MASTER_BRIGHT;
+        REG_DISPCNT &= ~DISPLAY_BG0_ACTIVE;
+        REG_BG0HOFS = 0;
+        REG_BG3X = REG_BG3Y = 0;
+        setBrightness(1, 0);
+        lower_menu = 1;
+        return;
+    }
+    lower_menu = 0;
+    REG_MASTER_BRIGHT = bright;
+    for (int i = 0; i < 256; i++)
+        BG_PALETTE[i] = view_palette[i];
+    if (pan.above) {
+        pan.due = 1;
+        pan_show();
+    } else {
+        DC_FlushRange(bg_ram, BG_BYTES);
+        dmaCopy(bg_ram, BG_GFX, BG_BYTES);
+    }
+    game_shake_show();
+    REG_DISPCNT |= layers;
+}
+
+// flags 1:0x1c / 1:0x1d (0x800c77d4 & 8 / 4, FUN_80029ec4): the picture trembles by 16 fixed
+// offsets (0x80095f80 / 0x80095fa0) as long as one is set: scripts, Birkin landing in 509
+static void tremble_tick(void)
+{
+    static const int8_t offsets[2][16][2] = {
+        { { 0, 1 }, { 0, 0 }, { 0, 0 }, { 0, 1 }, { 1, 1 }, { 0, 0 }, { 0, 1 }, { 0, 0 },
+          { 0, 0 }, { 0, 0 }, { 0, 1 }, { 0, 1 }, { 0, 0 }, { 0, 0 }, { 1, 1 }, { 0, 0 } },
+        { { 0, 2 }, { 0, 0 }, { 0, 2 }, { 0, 3 }, { 1, 0 }, { 0, 1 }, { 0, 2 }, { 0, 0 },
+          { 0, 2 }, { 0, 0 }, { 2, 1 }, { 0, 2 }, { 0, 2 }, { 0, 0 }, { 1, 1 }, { 0, 2 } },
+    };
+    static uint8_t step, on;
+    int kind = flag_get(1, 0x1C) ? 0 : flag_get(1, 0x1D) ? 1 : -1;
+    if (kind >= 0) {
+        step = (step + 1) & 15;
+        game_shake(offsets[kind][step][0], offsets[kind][step][1]);
+    } else if (on) {
+        game_shake(0, 0);
+    }
+    on = kind >= 0;
 }
 
 void setup_camera(const int32_t from[3], const int32_t to[3], int screen)
@@ -938,33 +1654,46 @@ static const RoomCamera *view_camera(void)
 int camera_sees(int32_t x, int32_t y, int32_t z, int32_t margin)
 {
     const RoomCamera *c = view_camera();
-    float f[3], r[3], d[3], len, v[3];
-    for (int k = 0; k < 3; k++)
-        f[k] = (float)(c->to[k] - c->from[k]);
-    len = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
-    for (int k = 0; k < 3; k++)
-        f[k] /= len;
-    r[0] = f[2];  // right = forward x (0, -1, 0)
-    r[1] = 0.0f;
-    r[2] = -f[0];
-    len = sqrtf(r[0] * r[0] + r[2] * r[2]);
-    r[0] /= len;
-    r[2] /= len;
-    d[0] = f[1] * r[2] - f[2] * r[1];
-    d[1] = f[2] * r[0] - f[0] * r[2];
-    d[2] = f[0] * r[1] - f[1] * r[0];
-    v[0] = (float)(x - c->from[0]);
-    v[1] = (float)(y - c->from[1]);
-    v[2] = (float)(z - c->from[2]);
-    float depth = v[0] * f[0] + v[1] * f[1] + v[2] * f[2];
-    if (depth < 100.0f)
+    // the camera's axes, 14 bits after the point, worked out once per camera: 24 enemies ask every frame
+    static int32_t from[3], to[3], ahead[3], right[3], down[3];
+    static uint8_t known;
+    if (!known || memcmp(from, c->from, sizeof(from)) || memcmp(to, c->to, sizeof(to))) {
+        float f[3], r[2], len;
+        for (int k = 0; k < 3; k++) {
+            from[k] = c->from[k];
+            to[k] = c->to[k];
+            f[k] = (float)(to[k] - from[k]);
+        }
+        len = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+        for (int k = 0; k < 3; k++)
+            f[k] /= len;
+        r[0] = f[2]; // right = forward x (0, -1, 0)
+        r[1] = -f[0];
+        len = sqrtf(r[0] * r[0] + r[1] * r[1]);
+        r[0] /= len;
+        r[1] /= len;
+        const float d[3] = { f[1] * r[1], f[2] * r[0] - f[0] * r[1], -f[1] * r[0] };
+        for (int k = 0; k < 3; k++) {
+            ahead[k] = (int32_t)(f[k] * 16384.0f);
+            down[k] = (int32_t)(d[k] * 16384.0f);
+        }
+        right[0] = (int32_t)(r[0] * 16384.0f);
+        right[1] = 0;
+        right[2] = (int32_t)(r[1] * 16384.0f);
+        known = 1;
+    }
+    x -= from[0];
+    y -= from[1];
+    z -= from[2];
+    int32_t depth = (int32_t)(((int64_t)x * ahead[0] + (int64_t)y * ahead[1] + (int64_t)z * ahead[2]) >> 14);
+    if (depth < 100)
         return -1;
-    float sx = (v[0] * r[0] + v[1] * r[1] + v[2] * r[2]) * c->screen / depth;
-    float sy = (v[0] * d[0] + v[1] * d[1] + v[2] * d[2]) * c->screen / depth;
-    float m = (float)margin * c->screen / depth;
-    if (sx < -160 - m || sx > 160 + m || sy < -120 - m || sy > 120 + m)
+    int32_t sx = (int32_t)(((int64_t)x * right[0] + (int64_t)z * right[2]) >> 14);
+    int32_t sy = (int32_t)(((int64_t)x * down[0] + (int64_t)y * down[1] + (int64_t)z * down[2]) >> 14);
+    // on the screen: s * screen / depth against 160 (120) and the margin at that depth
+    if (((int64_t)abs(sx) - margin) * c->screen > (int64_t)160 * depth || ((int64_t)abs(sy) - margin) * c->screen > (int64_t)120 * depth)
         return -1;
-    return (int32_t)depth;
+    return depth;
 }
 
 // The PS1 draws a character (FUN_80026598, Leon and the enemies) only while
@@ -1102,6 +1831,68 @@ static void update_neck(void)
         neck_turn[k] += clamp_abs(angle12(want[k] - neck_turn[k]), NECK_SPEED);
 }
 
+static uint8_t *leon_skin;          // matrices of a trunk that bends over several parts (Ada, Leon's clothes 10)
+static void draw_bone_lists(int bone)
+{
+    int skin = leon_skin && bone == 0; // its list goes from matrix to matrix
+    if (skin)
+        glPushMatrix();
+    for (int p = 0; p < leon.header->num_pages; p++) {
+        uint32_t off = leon.lists[bone * leon.header->num_pages + p];
+        if (off) {
+            glBindTexture(0, leon_tex[p]);
+            glCallList((const u32 *)((const uint8_t *)leon.data + off));
+        }
+    }
+    if (skin)
+        glPopMatrix(1);
+}
+
+// The last Birkin's claw tears his head off (0x80108650): the part goes on with the claw's part,
+// at a place in its frame
+static struct { uint8_t on; int8_t slot, bone; int16_t at[3]; } torn_head;
+void game_player_head_torn(int slot, int bone, int x, int y, int z)
+{
+    torn_head.on = 1;
+    torn_head.slot = (int8_t)slot;
+    torn_head.bone = (int8_t)bone;
+    torn_head.at[0] = (int16_t)x;
+    torn_head.at[1] = (int16_t)y;
+    torn_head.at[2] = (int16_t)z;
+}
+
+// Blood on single parts of his (part flag 0x80, 0x80028844): the light halved and rgb added, until
+// the next room; NULL: as it was. Used by enemy.c (leon_blood)
+static struct { uint32_t on; uint8_t rgb[POSE_MAX_BONES][3]; } leon_tint;
+void game_player_part_tint(int part, const uint8_t *rgb)
+{
+    if (part < 0 || part >= POSE_MAX_BONES)
+        return;
+    leon_tint.on &= ~(1u << part);
+    if (rgb) {
+        leon_tint.on |= 1u << part;
+        memcpy(leon_tint.rgb[part], rgb, 3);
+    }
+}
+
+static void light_leon_part(int bone);
+static void light_tofu(void);
+void game_light_part(const uint8_t *rgb);
+
+static void draw_torn_head(int who, int bone)
+{
+    if (!torn_head.on || who != torn_head.slot + 2 || bone != torn_head.bone)
+        return;
+    const int32_t *rot = pose_rot[NECK_BONE];
+    glPushMatrix();
+    glTranslatef32(torn_head.at[0], torn_head.at[1], torn_head.at[2]);
+    glRotateXi(rot[0]);
+    glRotateYi(rot[1]);
+    glRotateZi(rot[2]);
+    draw_bone_lists(NECK_BONE);
+    glPopMatrix(1);
+}
+
 static void draw_bone(int bone)
 {
     const ModelBone *b = &leon.bones[bone];
@@ -1117,18 +1908,19 @@ static void draw_bone(int bone)
         glTranslatef32(pose_ofs[0], pose_ofs[1], pose_ofs[2]);
     else
         glTranslatef32(b->pos[0], b->pos[1], b->pos[2]);
-    glRotateXi(rot[0]);
-    glRotateYi(turn_y);
-    glRotateZi(turn_z);
+    model_turn(rot[0], turn_y, turn_z);
 
-    for (int p = 0; p < leon.header->num_pages; p++) {
-        uint32_t off = leon.lists[bone * leon.header->num_pages + p];
-        if (off) {
-            glBindTexture(0, leon_tex[p]);
-            glCallList((const u32 *)((const uint8_t *)leon.data + off));
-        }
-    }
+    int tint = bone < POSE_MAX_BONES && (leon_tint.on >> bone & 1);
+    if (tint)
+        light_leon_part(bone);
+    else if (!bone && player.type == PLAYER_TOFU)
+        light_tofu(), tint = 1;
+    if (bone != NECK_BONE || !torn_head.on)
+        draw_bone_lists(bone);
+    if (tint)
+        game_light_part(NULL);
     game_draw_attached(0, bone);
+    enemy_draw_clinging(bone);
     for (int c = first_child[bone]; c >= 0; c = next_sibling[c])
         draw_bone(c);
     glPopMatrix(1);
@@ -1139,7 +1931,7 @@ static void draw_bone(int bone)
 // the characters a second time from the camera mirrored at the plane
 // (0x8002dc2c; axis 0 mirrors z, 1 x, 2 y) when the line from the camera to
 // the character's reflection crosses the plane between low and high on the
-// other axis (0x8002dee4; axis 2 always). Here Leon only, mirrored in place.
+// other axis (0x8002dee4; axis 2 always). Here they are mirrored in place.
 void game_mirror_set(const uint8_t *ins)
 {
     mirror.on = 1;
@@ -1150,32 +1942,40 @@ void game_mirror_set(const uint8_t *ins)
 }
 
 static void draw_player(void);
+// The end scene of the second tyrant (enemy.c) has Leon: aiming where it put him, or not to be
+// seen while the rocket flies from his hand (obj flag 0x400)
+#define SCENE_AIM 1
+#define SCENE_AWAY 2
+static uint8_t scene_pose;
+void game_player_scene(int pose) { scene_pose = (uint8_t)pose; }
+void game_slow_motion(int on) { slow_motion = on ? 2 : 0; }
+void game_player_unseen(int on) // obj+0 |= 0x80400
+{
+    player.flags = on ? player.flags | CHAR_NO_SHADOW : player.flags & ~CHAR_NO_SHADOW;
+    player.flags_hi = on ? player.flags_hi | CHAR_HI_HIDDEN : player.flags_hi & ~CHAR_HI_HIDDEN;
+}
 int game_light_character(int32_t x, int32_t y, int32_t z);
 
-static void draw_player_mirrored(void)
+// Someone at (x, y, z) is in the mirror: from now on what is drawn is reflected, lit as he is,
+// until game_mirror_end. 0: not to be seen there.
+int game_mirror_begin(int32_t x, int32_t y, int32_t z, int poly_id)
 {
-    if (!mirror.on || mirror.axis > 2 || die.step >= DIE_ORBIT)
-        return;
+    if (!mirror.on || mirror.axis > 2 || die.step >= DIE_ORBIT || !in_view_area(cur_cam, x, z))
+        return 0;
     const RoomCamera *c = &room.cameras[cur_cam];
-    if (mirror.axis == 0) { // the plane z = plane, the mirror between low and high on x
-        int32_t t0 = player.z - mirror.plane, a3 = c->from[2] - mirror.plane;
+    if (mirror.axis < 2) { // 0: the plane z = plane, the mirror between low and high on x; 1 the other way
+        int32_t at = mirror.axis ? z : x, eye = mirror.axis ? c->from[2] : c->from[0];
+        int32_t t0 = (mirror.axis ? x : z) - mirror.plane, a3 = c->from[mirror.axis ? 0 : 2] - mirror.plane;
         if ((t0 ^ a3) < 0 || t0 + a3 == 0)
-            return; // the camera and Leon on different sides of the plane
-        int32_t x = (int32_t)((int64_t)(player.x - c->from[0]) * a3 / (t0 + a3)) + c->from[0];
-        if (x < mirror.low || x >= mirror.high)
-            return;
-    } else if (mirror.axis == 1) { // the plane x = plane, the mirror on z (as axis 0, untested)
-        int32_t t0 = player.x - mirror.plane, a3 = c->from[0] - mirror.plane;
-        if ((t0 ^ a3) < 0 || t0 + a3 == 0)
-            return;
-        int32_t z = (int32_t)((int64_t)(player.z - c->from[2]) * a3 / (t0 + a3)) + c->from[2];
-        if (z < mirror.low || z >= mirror.high)
-            return;
+            return 0; // the camera and he on different sides of the plane
+        int32_t cross = (int32_t)((int64_t)(at - eye) * a3 / (t0 + a3)) + eye;
+        if (cross < mirror.low || cross >= mirror.high)
+            return 0;
     }
     // reflected: the winding turns over, so the other side is culled
     int cull = cull_models == POLY_CULL_BACK ? POLY_CULL_FRONT : cull_models == POLY_CULL_FRONT ? POLY_CULL_BACK
                                                                                                  : cull_models;
-    glPolyFmt(POLY_ALPHA(31) | cull | POLY_ID(1) | game_light_character(player.x, player.y, player.z));
+    glPolyFmt(POLY_ALPHA(31) | cull | POLY_ID(poly_id) | game_light_character(x, y, z));
     glPushMatrix();
     int k = mirror.axis == 0 ? 2 : mirror.axis == 1 ? 0 : 1;
     int32_t t[3] = { 0, 0, 0 }, s[3] = { inttof32(1), inttof32(1), inttof32(1) };
@@ -1183,12 +1983,23 @@ static void draw_player_mirrored(void)
     s[k] = -inttof32(1);
     glTranslatef32(t[0], t[1], t[2]);
     glScalef32(s[0], s[1], s[2]);
+    return 1;
+}
+
+void game_mirror_end(void) { glPopMatrix(1); }
+
+static void draw_player_mirrored(void)
+{
+    if (!game_mirror_begin(player.x, player.y, player.z, 1))
+        return;
     draw_player();
-    glPopMatrix(1);
+    game_mirror_end();
 }
 
 static void draw_player(void)
 {
+    if (scene_pose == SCENE_AWAY || (player.flags_hi & CHAR_HI_HIDDEN))
+        return;
     // the PS1 draws him, as every character, only inside the view area of
     // the shown camera (FUN_80026598): the terminal's close-up of its screen
     // (room 200) showed his legs in it
@@ -1199,6 +2010,8 @@ static void draw_player(void)
     glPushMatrix();
     glTranslatef32(player.x, player.y, player.z);
     glRotateYi(player.dir);
+    if (leon_skin)
+        model_skin(&leon, leon_skin, (const int32_t (*)[3])pose_rot, pose_ofs);
     for (int b = 0; b < leon.header->num_bones; b++)
         if (leon.bones[b].parent < 0)
             draw_bone(b);
@@ -1333,12 +2146,28 @@ static void calibrate_culling(void)
 
 // ---------------------------------------------------------------- death
 // Leon's hip (bone 0): T(pos) * Ry(dir) * root offset
-static void die_target(int32_t t[3])
+static void leon_hip(int32_t t[3])
 {
     int32_t c = cosLerp(player.dir), s = sinLerp(player.dir);
     t[0] = player.x + ((c * pose_ofs[0] + s * pose_ofs[2]) >> 12);
     t[1] = player.y + pose_ofs[1];
     t[2] = player.z + ((-s * pose_ofs[0] + c * pose_ofs[2]) >> 12);
+}
+
+static void leon_point(int bone, const int32_t local[3], int32_t out[3]);
+int enemy_member_get(int slot, int member, int *value);
+
+// whom the camera circles: Leon, or the partner when she died (FUN_80191200
+// takes her part 0 then, 0x80191268)
+static void die_target(int32_t t[3])
+{
+    static const int32_t zero[3] = { 0, 0, 0 };
+    if (die.partner && enemy_part_point(PARTNER_SLOT, 0, zero, t))
+        return;
+    if (die.lone || !die.row || (!die.row->whose && !die.row->bone))
+        leon_hip(t);
+    else if (!die.row->whose || !enemy_part_point(killer.slot, die.row->bone, zero, t))
+        leon_point(die.row->whose ? 0 : die.row->bone, zero, t);
 }
 
 // FUN_80191200, once per tick from the orbit on
@@ -1362,18 +2191,55 @@ static void die_camera_tick(void)
     die_cam.screen = DIE_SCREEN;
 }
 
-// FUN_80190644 with the zombie row of 0x801933ac: radius 3000 shrinking by
-// 8, eye 1000 above the hip sinking by 5, turning by 2 from facing + 600
+// The row of 0x80193550 for a killer: all zombies are one class, 0x39 counts as 0x2e; what is
+// not listed takes the first
+static const DieRow *die_row(int type)
+{
+    int k = type == 0x134 ? 0x33 : type == 0x39 ? 0x2E : type < 0x20 ? 0x10 : type;
+    for (unsigned i = 0; i < sizeof(die_rows) / sizeof(die_rows[0]); i++)
+        if (die_rows[i].type == k)
+            return &die_rows[i];
+    return &die_rows[0];
+}
+
+// An enemy's kill with a scene of its own names him; the death sequence counts later ticks on
+void game_player_killer(int slot, int type, int later)
+{
+    killer.slot = (int16_t)slot;
+    killer.type = (int16_t)type;
+    killer.later = (int16_t)later;
+}
+
+// FUN_80190644
 static void die_orbit_start(void)
 {
     int32_t t[3];
+    if (die.lone) { // no killer (FUN_801908fc): from Leon's hip, rising faster and faster
+        leon_hip(t);
+        die.radius = 3000;
+        die.shrink = 0;
+        die.angle = (player.dir / 8) & 0xFFF;
+        die.spin = 16;
+        die.eye[1] = t[1] - 1000;
+        die.rise = 8;
+        die.rise_acc = 1;
+        die.at[0] = t[0];
+        die.at[1] = t[1] - 300;
+        die.at[2] = t[2];
+        die_camera_tick();
+        return;
+    }
+    const DieRow *w = die.row;
+    int dir = 0; // FUN_800152b0: do they look the same way?
+    enemy_member_get(killer.slot, 0x0F, &dir);
+    int same = ((dir - player.dir / 8 + 0x400) & 0xFFF) < 0x800;
     die_target(t);
-    die.radius = 3000;
-    die.shrink = 8;
-    die.angle = (player.dir / 8 + 600) & 0xFFF;
-    die.spin = 2;
-    die.eye[1] = t[1] - 1000;
-    die.rise = -5;
+    die.radius = w->radius;
+    die.shrink = w->shrink;
+    die.angle = (player.dir / 8 + (same ? w->angle_same : w->angle_face)) & 0xFFF;
+    die.spin = same ? w->spin_same : w->spin_face;
+    die.eye[1] = t[1] + w->eye;
+    die.rise = w->rise;
     die.rise_acc = 0;
     die.at[0] = t[0];
     die.at[1] = t[1] - 300;
@@ -1383,11 +2249,15 @@ static void die_orbit_start(void)
 
 static void die_show_picture(void)
 {
-    BgHeader *bg = asset_load("nitro:/die/died00.bin", NULL);
+    char path[32]; // table 0x801931cc: Hunk and To-fu have their own
+    snprintf(path, sizeof(path), "nitro:/die/died%02x.bin",
+             player.type == PLAYER_HUNK || player.type == PLAYER_TOFU ? player.type : 0);
+    BgHeader *bg = asset_load(path, NULL);
     if (!bg || bg->magic != BG_MAGIC) {
         asset_free(bg);
         return;
     }
+    pan_free();
     decompress(bg + 1, bg_ram, LZ77);
     memcpy(die_palette, bg->palette, sizeof(die_palette));
     asset_free(bg);
@@ -1414,26 +2284,43 @@ static void start_game(void);
 static void die_tick(void)
 {
     if (die.step == DIE_OFF) {
-        if (player.state != ST_DEAD)
+        // the main loop starts it on 0x800c77b4 & 0x04000000: Leon's death
+        // (FUN_8003cf38) or the partner's (0x800609f0)
+        if (player.state != ST_DEAD && !enemy_partner_died())
             return;
         memset(&die, 0, sizeof(die));
         die.step = DIE_WAIT;
         die.ambient = 60;
         die.light[0] = die.light[1] = die.light[2] = 195;
-        voice_play(0, 0);
+        if (player.state != ST_DEAD) {
+            // hers: no killer (0x800c77b4 & 0x100 clear), so no wait
+            // (0x8019059c: state + 2) and no voice clip; her sound 3 has played
+            die.partner = die.lone = 1;
+        } else {
+            voice_play(0, 0);
+            die.row = die_row(killer.type);
+            die.lone = !killer.type;
+        }
+        if (die.lone) {
+            die.step = DIE_FLASH;
+            die.flash = 0x400;
+        }
     }
     die.t++;
     switch (die.step) {
     case DIE_WAIT:
-        if (die.t > DIE_DELAY) {
+        // state 1 (0x801902b8). The PAL disc's state 0 goes on by 2 (0x801902a4) and so never
+        // waits: there the disc's loading is the pause. Here nothing loads, so the table's wait
+        // is kept
+        if (die.t > killer.later + (killer.type == 0x134 ? 0 : die.row->wait)) {
             die.step = DIE_FLASH;
             die.flash = 0x400;
             die.t = 0;
         }
         break;
-    case DIE_FLASH: // 0x80193706 += v, v += a, a += 24 until it saturates
+    case DIE_FLASH: // 0x80193706 += v, v += a, a += 24 (2 without a killer) until it saturates
         die.flash_v += die.flash_a;
-        die.flash_a += 24;
+        die.flash_a += die.lone ? 2 : 24;
         die.flash += die.flash_v;
         if (die.flash >= 32767 && voice_playing()) { // hold white until the clip ends
             die.flash = 32766;
@@ -1446,13 +2333,17 @@ static void die_tick(void)
             bgHide(bg_id);
             die_orbit_start();
             setBrightness(1, 0);
+            if (die.lone) { // on by 2 (0x801905d4): no orbit
+                die.step = DIE_PICTURE;
+                die_show_picture();
+            }
         } else {
             setBrightness(1, die.flash * 16 / 32767);
         }
         break;
     case DIE_ORBIT:
         die_camera_tick();
-        if (die.t > DIE_ORBIT_TICKS) {
+        if (die.t > die.row->ticks) {
             die.step = DIE_PICTURE;
             die.t = 0;
             die.shrink = die.spin = die.rise = 0;
@@ -1462,7 +2353,8 @@ static void die_tick(void)
     case DIE_PICTURE:
         if (die.t <= 32)
             die_picture_level(die.t / 2);
-        if (die.t >= 6 && die.t < 10) { // red flash, then towards grey
+        if (die.lone) {
+        } else if (die.t >= 6 && die.t < 10) { // red flash, then towards grey
             die.light[0] = 255;
             die.light[1] = die.light[2] = 0;
         } else if (die.t >= 10 && die.t <= 20) {
@@ -1490,6 +2382,7 @@ static void die_tick(void)
         if (die.t >= 163) {
             setBrightness(1, -16);
             die.step = DIE_OFF;
+            killer.type = 0;
             bgShow(bg_id);
             start_game();
         }
@@ -1510,8 +2403,8 @@ static void die_tick(void)
 // out as ambient / 256 + sum colour / 256 * gain * falloff * (N . L) times
 // the texture, 1.0 = the texture as it is. The DS does the same with its
 // hardware lights from the vertex normals of the models (tools/model2ds.py),
-// the ambient as the emission; it cannot brighten past the texture (the PS1
-// can, up to twice).
+// the ambient as the emission, light 3 for what a light has over 31; it cannot brighten past the
+// texture (the PS1 can, up to twice: engine-notes.md, Room lights).
 #define LIT_RECORD 40
 #define MAX_LIT_CAMERAS 32
 static uint8_t room_lit[MAX_LIT_CAMERAS][LIT_RECORD];
@@ -1550,11 +2443,57 @@ static void model_colour(void);
 // The DS lights and material for a character standing at (x, y, z); returns
 // the POLY_FORMAT_LIGHTn bits for its glPolyFmt. Called with the camera's
 // matrix current (the light vectors go through it).
+// the next game_light_character's colours times dim / 31 (enemy.c: parts darkening, the
+// burning vines' 0x80102048); back to 31 after it
+static int light_dim = 31;
+void game_light_dim(int dim) { light_dim = dim < 0 ? 0 : dim > 31 ? 31 : dim; }
+
+static uint16_t lit_diffuse, lit_glow; // the material it set
+
+// The material for one part, its colour rgb (128 = as it is); NULL: back to the character's.
+// The PS1 multiplies the light with it (the part's +0x70 goes into its polygons)
+void game_light_part(const uint8_t *rgb)
+{
+    int d = 0, g = 0;
+    for (int k = 0; k < 3; k++) {
+        int m = rgb ? rgb[k] : 128, a = (lit_diffuse >> 5 * k & 31) * m / 128, b = (lit_glow >> 5 * k & 31) * m / 128;
+        d |= (a > 31 ? 31 : a) << 5 * k;
+        g |= (b > 31 ? 31 : b) << 5 * k;
+    }
+    glMaterialf(GL_DIFFUSE, d);
+    glMaterialf(GL_EMISSION, g);
+}
+
+static void light_leon_part(int bone)
+{
+    static const uint8_t half[3] = { 64, 64, 64 };
+    game_light_part(half);
+    int g = 0;
+    for (int k = 0; k < 3; k++) {
+        int c = (lit_glow >> 5 * k & 31) / 2 + (leon_tint.rgb[bone][k] >> 3);
+        g |= (c > 31 ? 31 : c) << 5 * k;
+    }
+    glMaterialf(GL_EMISSION, g);
+}
+
+// To-fu's block turns red as his health goes, and violet while he is poisoned (0x80039174)
+static uint8_t tofu_poison; // 0x8009c371
+static void light_tofu(void)
+{
+    int white = player.hp > 0 ? player.hp * 128 / 400 : 0;
+    const uint8_t rgb[3] = { 128, (uint8_t)white, (uint8_t)(white + tofu_poison) };
+    game_light_part(rgb);
+}
+
 int game_light_character(int32_t x, int32_t y, int32_t z)
 {
+    float dim = (float)light_dim / 31.0f;
+    light_dim = 31;
     glMaterialf(GL_AMBIENT, RGB15(0, 0, 0));
     glMaterialf(GL_SPECULAR, RGB15(0, 0, 0));
-    glMaterialf(GL_DIFFUSE, RGB15(31, 31, 31));
+    int diffuse = (int)(31 * dim);
+    lit_diffuse = RGB15(diffuse, diffuse, diffuse);
+    glMaterialf(GL_DIFFUSE, lit_diffuse);
     const uint8_t *L = die.step >= DIE_PICTURE ? NULL : game_light_record(-1);
     if (!L) { // the death's own light, or no table: the vertex colour as before
         int c[3] = { 255, 255, 255 };
@@ -1564,10 +2503,12 @@ int game_light_character(int32_t x, int32_t y, int32_t z)
                 if (c[k] > 255)
                     c[k] = 255;
             }
-        glMaterialf(GL_EMISSION, RGB15(c[0] >> 3, c[1] >> 3, c[2] >> 3));
+        lit_glow = RGB15((int)(c[0] * dim) >> 3, (int)(c[1] * dim) >> 3, (int)(c[2] * dim) >> 3);
+        glMaterialf(GL_EMISSION, lit_glow);
         return 0;
     }
     int bits = 0;
+    glLight(3, 0, 0, 0, 0); // the moth's wings call this again dimmed, with the first call's bits
     for (int i = 0; i < 3; i++) {
         const uint8_t *col = L + 4 + 3 * i;
         const uint8_t *pp = L + 16 + 6 * i;
@@ -1592,16 +2533,28 @@ int game_light_character(int32_t x, int32_t y, int32_t z)
         float len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
         if (len <= 0.0f)
             continue;
-        float k = (float)L[0] * falloff * 31.0f / 256.0f;
+        float k = (float)L[0] * falloff * 31.0f / 256.0f * dim;
         int r = channel5(col[0], k), g = channel5(col[1], k), b = channel5(col[2], k);
         if (!(r | g | b))
             continue;
         glLight(i, RGB15(r, g, b), floattov10(d[0] / len * 0.998f), floattov10(d[1] / len * 0.998f),
                 floattov10(d[2] / len * 0.998f));
         bits |= POLY_FORMAT_LIGHT0 << i;
+        // brighter than a light can be (gain 2: 213, 100, 206, 40E, 11C): the rest from light 3, the same way
+        if (!(bits & POLY_FORMAT_LIGHT3)) {
+            int more[3];
+            for (int c = 0; c < 3; c++)
+                more[c] = channel5(1, (float)col[c] * k - 31.0f);
+            if (more[0] | more[1] | more[2]) {
+                glLight(3, RGB15(more[0], more[1], more[2]), floattov10(d[0] / len * 0.998f),
+                        floattov10(d[1] / len * 0.998f), floattov10(d[2] / len * 0.998f));
+                bits |= POLY_FORMAT_LIGHT3;
+            }
+        }
     }
-    glMaterialf(GL_EMISSION, RGB15(channel5(L[13], 31.0f / 256.0f), channel5(L[14], 31.0f / 256.0f),
-                                   channel5(L[15], 31.0f / 256.0f)));
+    lit_glow = RGB15(channel5(L[13], dim * 31.0f / 256.0f), channel5(L[14], dim * 31.0f / 256.0f),
+                     channel5(L[15], dim * 31.0f / 256.0f));
+    glMaterialf(GL_EMISSION, lit_glow);
     return bits;
 }
 
@@ -1621,10 +2574,57 @@ static void model_colour(void)
     glColor3b(c[0], c[1], c[2]);
 }
 
+// The black bars of the scenes (flag 1:0x1b, 0x8002b8c8): two tiles 320 x 24 over the picture's first
+// and last rows, subtracted; the level (0x800d77e5) goes 16 a frame up to 240 and back to 0. Here
+// black over them with that alpha. They write their depth, so whatever the hardware sorts behind
+// them (it orders translucent polygons by their rows) stays covered.
+#define BARS_POLY_ID 61
+#define BARS_Z (-4095)              // before the near masks
+#define BARS_Y (4096 - 8192 * 24 / 240)
+static uint8_t bars_level;
+
+static void bars_draw(void)
+{
+    static int acc;                 // every frame, also under a message
+    acc += GAME_HZ;
+    if (acc >= DS_HZ) {
+        acc -= DS_HZ;
+        if (flag_get(1, 0x1B))
+            bars_level += bars_level < 240 ? 16 : 0;
+        else
+            bars_level -= bars_level >= 16 ? 16 : 0;
+    }
+    if (!bars_level)
+        return;
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+    glBindTexture(0, 0);
+    glColor3b(0, 0, 0);
+    glPolyFmt(POLY_ALPHA(bars_level >> 3) | POLY_CULL_NONE | POLY_ID(BARS_POLY_ID) | BIT(11)); // 11: its depth
+    glBegin(GL_QUADS);
+    for (int s = -1; s <= 1; s += 2) {
+        glVertex3v16(-4096, s * 4096, BARS_Z);
+        glVertex3v16(4096, s * 4096, BARS_Z);
+        glVertex3v16(4096, s * BARS_Y, BARS_Z);
+        glVertex3v16(-4096, s * BARS_Y, BARS_Z);
+    }
+    glEnd();
+    glPopMatrix(1);
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix(1);
+    glMatrixMode(GL_MODELVIEW);
+}
+
 static void render_frame(void)
 {
     const RoomCamera *cam = view_camera();
     setup_projection(cam);
+    find_carriers();
+    bars_draw();
     // Textures are modulated with the vertex colour: white but for the death.
     model_colour();
     // The masks first: the depth test sorts them with the models all the
@@ -1643,11 +2643,11 @@ static void render_frame(void)
     enemy_draw(4 * fx, fx);
     model_colour();
     // his shadow, translucent after the bodies like the enemies' (obj+0x16c)
-    if (die.step < DIE_ORBIT && player.state != ST_FALL && player.state != ST_JUMP &&
+    if (die.step < DIE_ORBIT && scene_pose != SCENE_AWAY && !(player.flags & CHAR_NO_SHADOW) && player.state != ST_FALL && player.state != ST_JUMP &&
         in_view_area(cur_cam, player.x, player.z))
-        enemy_player_shadow(player.x, player.y, player.z, player.dir);
+        enemy_player_shadow(player.x, player.y, player.z, player.dir, player.state == ST_DEAD ? player.pool : 0);
     effect_draw(cam->from, cam->to);
-    roomfx_draw(cam->from, cam->to);
+    roomfx_draw(cam->from, cam->to, cam->screen);
     while (GFX_BUSY)
         ;
     gx_vertices_last = GFX_VERTEX_RAM_USAGE;
@@ -1655,15 +2655,20 @@ static void render_frame(void)
     glFlush(0);
 }
 
+static int script_dark;             // 0-16: how dark the scripts' fades have the screen (script_fade_tick)
+
 // Fades the main screen to black (dir = 1) or back (dir = -1), rendering
-// every frame so the 3D layer stays valid.
+// every frame so the 3D layer stays valid. A scene that faded out before its
+// door (214, 410, 505) stays dark.
 static void fade(int dir)
 {
+    int from = dir > 0 ? script_dark : 0;
     for (int i = 1; i <= FADE_STEPS; i++) {
-        int level = 16 * i / FADE_STEPS;
+        int level = from + (16 - from) * i / FADE_STEPS;
         setBrightness(1, dir > 0 ? -level : level - 16);
         render_frame();
         swiWaitForVBlank();
+        pan_show();
         music_frame();
         voice_frame();
     }
@@ -1686,11 +2691,13 @@ static int point_in_quad(int32_t x, int32_t z, const int16_t *qx, const int16_t 
     return 1;
 }
 
-static int player_floor(void)
+static int floor_of(int32_t y)
 {
-    int f = (-player.y - FLOOR_HEIGHT / 2) / -FLOOR_HEIGHT;
+    int f = (-y - FLOOR_HEIGHT / 2) / -FLOOR_HEIGHT;
     return f < 0 ? 0 : f > 31 ? 31 : f;
 }
+
+static int player_floor(void) { return floor_of(player.y); }
 
 static int is_slope(const RoomBox *b)
 {
@@ -1709,90 +2716,99 @@ static int is_slope(const RoomBox *b)
 // (0x8004b598 / 0x8004b7ec). Treating 1-5 as whole boxes made invisible walls
 // in their empty halves (room 103's walkway), 7 / 8 as ellipses cut the corners.
 // Depth of a circle of PLAYER_RADIUS: radius - signed distance (< 0 inside).
-static int32_t depth_of(float signed_distance)
+static int32_t box_radius = PLAYER_RADIUS; // the circle's (game_push_out: the enemy's)
+
+// In whole numbers, with the square root and divider units: a step along a wall asks up to 12 times,
+// and with soft float one took some 55000 cycles. Coordinates and distances here are in half units (an
+// edge's midpoint, half a width); distances have DIST_BITS more bits. Only the main thread uses the units.
+#define DIST_BITS 8
+
+static int32_t depth_of(int32_t dist) // dist: signed, half units << DIST_BITS
 {
-    float d = PLAYER_RADIUS - signed_distance;
-    return d <= 0.0f ? 0 : d < 1.0f ? 1 : (int32_t)d;
+    int32_t d = (box_radius << (DIST_BITS + 1)) - dist;
+    return d <= 0 ? 0 : d < 2 << DIST_BITS ? 1 : d >> (DIST_BITS + 1);
 }
 
-static float segment_distance(float x, float z, float ax, float az, float bx, float bz)
+static int32_t root_of(int64_t square) // the length, << DIST_BITS
 {
-    float dx = bx - ax, dz = bz - az, len2 = dx * dx + dz * dz;
-    float t = len2 > 0.0f ? ((x - ax) * dx + (z - az) * dz) / len2 : 0.0f;
-    t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
-    float ex = x - (ax + t * dx), ez = z - (az + t * dz);
-    return sqrtf(ex * ex + ez * ez);
+    return (int32_t)sqrt64(square << (2 * DIST_BITS));
+}
+
+// to a line along x or z from a to e, dz (dx) beside it
+static int32_t line_distance(int32_t x, int32_t a, int32_t e, int32_t side)
+{
+    int32_t along = x < a ? a - x : x > e ? x - e : 0;
+    return root_of((int64_t)along * along + (int64_t)side * side);
 }
 
 // signed distance to a convex polygon
-static float polygon_distance(const float (*v)[2], int n, float x, float z)
+static int32_t polygon_distance(const int32_t (*v)[2], int n, int32_t x, int32_t z)
 {
-    float cx = 0, cz = 0;
-    for (int i = 0; i < n; i++) {
-        cx += v[i][0] / n;
-        cz += v[i][1] / n;
-    }
-    float inside = -1e9f, outside = 1e9f;
+    int64_t cross[4], area = 0;
     int out = 0;
     for (int i = 0; i < n; i++) {
-        const float *a = v[i], *b = v[(i + 1) % n];
-        float nx = b[1] - a[1], nz = a[0] - b[0], len = sqrtf(nx * nx + nz * nz);
-        if (len <= 0.0f)
-            continue;
-        nx /= len;
-        nz /= len;
-        if ((cx - a[0]) * nx + (cz - a[1]) * nz > 0.0f) { // outward
-            nx = -nx;
-            nz = -nz;
-        }
-        float d = (x - a[0]) * nx + (z - a[1]) * nz;
-        out |= d > 0.0f;
-        if (d > inside)
-            inside = d;
-        float e = segment_distance(x, z, a[0], a[1], b[0], b[1]);
-        if (e < outside)
-            outside = e;
+        const int32_t *a = v[i], *b = v[i + 1 < n ? i + 1 : 0];
+        cross[i] = (int64_t)(b[0] - a[0]) * (z - a[1]) - (int64_t)(b[1] - a[1]) * (x - a[0]);
+        area += cross[i]; // twice the area, its sign the way round
     }
-    return out ? outside : inside;
+    for (int i = 0; i < n; i++)
+        out |= area > 0 ? cross[i] < 0 : cross[i] > 0;
+    int32_t least = INT32_MAX;
+    for (int i = 0; i < n; i++) {
+        const int32_t *a = v[i], *b = v[i + 1 < n ? i + 1 : 0];
+        int32_t ex = b[0] - a[0], ez = b[1] - a[1], px = x - a[0], pz = z - a[1], d;
+        int64_t len2 = (int64_t)ex * ex + (int64_t)ez * ez, along = (int64_t)px * ex + (int64_t)pz * ez;
+        if (!len2)
+            continue;
+        if (out && along <= 0)
+            d = root_of((int64_t)px * px + (int64_t)pz * pz);
+        else if (out && along >= len2)
+            d = root_of((int64_t)(px - ex) * (px - ex) + (int64_t)(pz - ez) * (pz - ez));
+        else
+            d = (int32_t)div64((cross[i] < 0 ? -cross[i] : cross[i]) << (2 * DIST_BITS), root_of(len2));
+        if (d < least)
+            least = d;
+    }
+    return out ? least : -least;
 }
 
 static int32_t penetration(const RoomBox *b, int32_t x, int32_t z)
 {
-    if (x <= b->x - PLAYER_RADIUS || x >= b->x + b->w + PLAYER_RADIUS || z <= b->z - PLAYER_RADIUS ||
-        z >= b->z + b->d + PLAYER_RADIUS)
+    if (x <= b->x - box_radius || x >= b->x + b->w + box_radius || z <= b->z - box_radius ||
+        z >= b->z + b->d + box_radius)
         return 0; // (soft float below: most boxes are far)
-    float x0 = b->x, z0 = b->z, x1 = b->x + b->w, z1 = b->z + b->d;
+    int32_t x0 = b->x * 2, z0 = b->z * 2, x1 = x0 + b->w * 2, z1 = z0 + b->d * 2, hx = x * 2, hz = z * 2;
     switch (b->shape) {
     case 1: case 2: case 3: case 4: {
         static const uint8_t corner[5][2] = { { 0, 0 }, { 1, 1 }, { 0, 1 }, { 1, 0 }, { 0, 0 } };
-        float cx = corner[b->shape][0] ? x1 : x0, cz = corner[b->shape][1] ? z1 : z0;
-        const float v[3][2] = { { cx, cz }, { cx == x0 ? x1 : x0, cz }, { cx, cz == z0 ? z1 : z0 } };
-        return depth_of(polygon_distance(v, 3, x, z));
+        int32_t cx = corner[b->shape][0] ? x1 : x0, cz = corner[b->shape][1] ? z1 : z0;
+        const int32_t v[3][2] = { { cx, cz }, { cx == x0 ? x1 : x0, cz }, { cx, cz == z0 ? z1 : z0 } };
+        return depth_of(polygon_distance(v, 3, hx, hz));
     }
     case 5: {
-        float mx = (x0 + x1) * 0.5f, mz = (z0 + z1) * 0.5f;
-        const float v[4][2] = { { mx, z0 }, { x1, mz }, { mx, z1 }, { x0, mz } };
-        return depth_of(polygon_distance(v, 4, x, z));
+        int32_t mx = (x0 + x1) / 2, mz = (z0 + z1) / 2;
+        const int32_t v[4][2] = { { mx, z0 }, { x1, mz }, { mx, z1 }, { x0, mz } };
+        return depth_of(polygon_distance(v, 4, hx, hz));
     }
     case 6: {
-        float r = b->w * 0.5f;
-        return depth_of(segment_distance(x, z, x0 + r, z0 + r, x0 + r, z0 + r) - r);
+        int32_t r = b->w;
+        return depth_of(line_distance(hx, x0 + r, x0 + r, hz - (z0 + r)) - (r << DIST_BITS));
     }
     case 7: { // round ends of diameter d at both x ends
-        float r = b->d * 0.5f, a = x0 + r, e = x1 - r;
+        int32_t r = b->d, a = x0 + r, e = x1 - r;
         if (e < a)
-            a = e = (x0 + x1) * 0.5f;
-        return depth_of(segment_distance(x, z, a, z0 + r, e, z0 + r) - r);
+            a = e = (x0 + x1) / 2;
+        return depth_of(line_distance(hx, a, e, hz - (z0 + r)) - (r << DIST_BITS));
     }
     case 8: {
-        float r = b->w * 0.5f, a = z0 + r, e = z1 - r;
+        int32_t r = b->w, a = z0 + r, e = z1 - r;
         if (e < a)
-            a = e = (z0 + z1) * 0.5f;
-        return depth_of(segment_distance(x, z, x0 + r, a, x0 + r, e) - r);
+            a = e = (z0 + z1) / 2;
+        return depth_of(line_distance(hz, a, e, hx - (x0 + r)) - (r << DIST_BITS));
     }
     }
-    int32_t in_x = x - (b->x - PLAYER_RADIUS), out_x = b->x + b->w + PLAYER_RADIUS - x;
-    int32_t in_z = z - (b->z - PLAYER_RADIUS), out_z = b->z + b->d + PLAYER_RADIUS - z;
+    int32_t in_x = x - (b->x - box_radius), out_x = b->x + b->w + box_radius - x;
+    int32_t in_z = z - (b->z - box_radius), out_z = b->z + b->d + box_radius - z;
     if (in_x <= 0 || out_x <= 0 || in_z <= 0 || out_z <= 0)
         return 0;
     int32_t d = in_x < out_x ? in_x : out_x;
@@ -1817,6 +2833,22 @@ static int blocked_for(uint16_t mask, uint32_t floors, int32_t from_x, int32_t f
         // room 101's window when it closed it again) may walk out and along it
         int32_t depth = penetration(b, x, z);
         if (depth > 0 && depth > penetration(b, from_x, from_z))
+            return 1;
+    }
+    return 0;
+}
+
+// A wall (flag 0x8000) within r (up to 400) of a point, between its foot (the lowest floor it
+// stands on) and its top (type: floors in bits 6-10, tenths above): FUN_8004c348(point, r, 0x8000, 1)
+int game_wall_at(int32_t x, int32_t y, int32_t z, int32_t r)
+{
+    for (int i = 0; i < room.header->num_boxes; i++) {
+        const RoomBox *b = &room.boxes[i];
+        if (!(b->flag & BOX_PLAYER) || !b->floors || b->shape >= 10)
+            continue;
+        int32_t foot = FLOOR_HEIGHT * __builtin_ctz(b->floors);
+        int32_t top = FLOOR_HEIGHT * (b->type >> 6 & 31) - 100 * (b->type >> 11);
+        if (y <= foot && y > top && penetration(b, x, z) > PLAYER_RADIUS - r)
             return 1;
     }
     return 0;
@@ -1921,10 +2953,8 @@ static int camera_has_zones(int cam)
     return 0;
 }
 
-static void check_camera_switch(void)
+static int zone_camera(void) // where the shown camera's zones lead him (FUN_8002ba94), -1: nowhere
 {
-    if (!cut_auto_enabled() || die.step >= DIE_ORBIT)
-        return;
     int floor = player_floor();
     for (int i = 0; i < room.header->num_switches; i++) {
         const RoomSwitch *s = &room.switches[i];
@@ -1934,10 +2964,22 @@ static void check_camera_switch(void)
             continue;
         if (point_in_quad(player.x, player.z, s->x, s->z)) {
             int cam = cut_replace(s->cam1);
-            if (cam != cur_cam && cam < room.header->num_cameras)
-                set_camera(cam);
-            return;
+            return cam < room.header->num_cameras ? cam : cur_cam;
         }
+    }
+    return -1;
+}
+
+static void check_camera_switch(void)
+{
+    // the death sequence holds the camera from its first tick on (0x80190240: 0x800c77d4 | 0x140)
+    if (!cut_auto_enabled() || die.step != DIE_OFF)
+        return;
+    int cam = zone_camera();
+    if (cam >= 0) {
+        if (cam != cur_cam)
+            set_camera(cam);
+        return;
     }
 
     // Leon outside the view area of the shown camera (a cutscene camera the
@@ -1977,12 +3019,21 @@ static void set_special_anim(int anim)
     player.key = 0;
 }
 
-static void place_player(int32_t x, int32_t y, int32_t z, int16_t dir, int cam)
+static Aot *crouch_for;              // the item Leon crouches for
+static int entering;               // the room's start: no picture yet, a cut only sets the camera
+
+// Leon at his place in the new room: before its init script runs, as on the PS1 (0x800260fc at a
+// door; the room start 0x80046660 calls his routine 0 at 0x80046ad4, the scripts at 0x80046adc)
+static void place_player(int32_t x, int32_t y, int32_t z, int16_t dir)
 {
     player.x = x;
     player.y = y;
     player.z = z;
     player.dir = dir;
+    player.state = ST_IDLE; // 0x80046ad8 clears obj+4: a scene's walk or a climb ends at the door
+    memset(&player.plc, 0, sizeof(player.plc));
+    player.pushing = 0;
+    crouch_for = NULL;
     player.slope = -1;
     player.on_object = -1;
     player.prev_x = x;
@@ -1994,8 +3045,14 @@ static void place_player(int32_t x, int32_t y, int32_t z, int16_t dir, int cam)
     neck_scan = 0;
     neck_turn[0] = neck_turn[1] = 0;
     memset(&player_neck, 0, sizeof(player_neck));
-    cam = cut_replace(cam);
-    set_camera(cam < room.header->num_cameras ? cam : 0);
+}
+
+// The first picture of a room, after its scripts ran (enter_room): theirs, or that of the zone he
+// stands in - this one check comes even when a script holds the camera (0x800262a8)
+static void first_camera(void)
+{
+    int cam = zone_camera();
+    set_camera(cam >= 0 ? cam : cur_cam);
 }
 
 // ---------------------------------------------------------------- terminals
@@ -2055,7 +3112,7 @@ static struct {
     const char *text, *at;
     uint8_t pal[5];                     // palette entries of term_rgb
 } term;
-static uint8_t term_fb[BG_BYTES] __attribute__((aligned(32)));
+static uint8_t *term_fb;                // the picture with the window, only while a terminal is on
 extern const u8 default_font_bin[]; // libnds' 8 x 8 console font (menu.c too)
 static int8_t term_drop[128];           // the font column a glyph does without (0 = not worked out)
 
@@ -2142,6 +3199,8 @@ static void terminal_glyph(int x, int y, int c, uint8_t colour)
 // the screen camera's picture with the window and the text, to the BG
 static void terminal_draw(void)
 {
+    if (!term_fb && !(term_fb = asset_alloc(BG_BYTES)))
+        return;
     memcpy(term_fb, bg_ram, 256 * 192);
     // opens from the top left, shrinks toward the bottom right (FUN_800373c0)
     int w = TERM_WIN_W * term.open / TERM_OPEN, h = TERM_WIN_H * term.open / TERM_OPEN;
@@ -2232,7 +3291,7 @@ static int terminal_type(const char *s)
         term.dirty = 1;
         if (shown) {
             if (!term_quiet)
-                game_play_sound(2, SND_TERM_KEY);
+                room_sound(SND_TERM_KEY);
             return 0;
         }
     }
@@ -2283,7 +3342,7 @@ static void terminal_start(const Aot *a)
     term.screen_cam = a->data[2];
     terminal_clear();
     terminal_screen();
-    game_play_sound(2, SND_TERM_OPEN);
+    room_sound(SND_TERM_OPEN);
     terminal_go(TS_OPEN);
 }
 
@@ -2342,7 +3401,7 @@ static void terminal_tick(void)
         if (p & KEY_RIGHT)
             term.key_x = (term.key_x + 1) % 10, moved = 1;
         if (moved)
-            game_play_sound(2, SND_TERM_KEY);
+            room_sound(SND_TERM_KEY);
         char k = (p & KEY_A) ? tr_keys[term.key_y][term.key_x] : (p & KEY_B) ? '<' : (p & KEY_START) ? '>' : 0;
         if (k == '<' && len > 0) {
             term.name[--len] = 0;
@@ -2352,7 +3411,7 @@ static void terminal_tick(void)
             term.colour[term.name_row][term.name_col + len] = 0;
             term.name[len++] = k;
             term.name[len] = 0;
-            game_play_sound(2, SND_TERM_KEY);
+            room_sound(SND_TERM_KEY);
         }
         term.dirty = 1;
         if (k == '>') {
@@ -2418,14 +3477,7 @@ static void terminal_tick(void)
             break;
         }
         flag_set(4, 0x46, 1);
-        for (int i = 0; i < INV_SLOTS; i++)
-            if (inventory[i].item == ITEM_BLUE_CARD_KEY) {
-                inventory[i].item = 0;
-                inventory[i].count = 0;
-                if (inventory_equipped == i)
-                    inventory_equipped = -1;
-                break;
-            }
+        inventory_remove(ITEM_BLUE_CARD_KEY);
         terminal_go(TS_CHECK);
         break;
     case TS_CHECK:
@@ -2437,7 +3489,7 @@ static void terminal_tick(void)
         if (shot < 2 && t == 0)
             set_camera(term_door_cams[shot]);
         if (shot < 2 && t == 60)
-            game_play_sound(2, SND_TERM_LOCK);
+            room_sound(SND_TERM_LOCK);
         if (++term.wait >= 240) {
             terminal_screen();
             terminal_go(TS_DONE);
@@ -2450,12 +3502,14 @@ static void terminal_tick(void)
         break;
     case TS_CLOSE:
         if (term.open == TERM_OPEN && !term.wait)
-            game_play_sound(2, SND_TERM_CLOSE);
+            room_sound(SND_TERM_CLOSE);
         term.wait = 1;
         term.dirty = 1;
         if (term.open-- <= 1) { // closed: back to where Leon is
             term.open = 0;
             term.active = 0;
+            asset_free(term_fb);
+            term_fb = NULL;
             set_camera(term.prev_cam);
             return;
         }
@@ -2478,8 +3532,14 @@ int game_message_open(void) { return menu_message_open(); }
 
 void game_cut_change(int cam)
 {
-    if (cam >= 0 && cam < room.header->num_cameras && cam != cur_cam)
+    if (cam < 0 || cam >= room.header->num_cameras || cam == cur_cam)
+        return;
+    if (entering) {
+        script_camera_changed(cur_cam, cam);
+        cur_cam = cam;
+    } else {
         set_camera(cam);
+    }
 }
 
 void game_set_player_pos(int32_t x, int32_t y, int32_t z)
@@ -2500,15 +3560,45 @@ void game_voice(int kind, int n)
     voice_play(kind == 0 ? cur_stage : 0, n); // kind 1: the common table (VOICE00)
 }
 
+int game_cut_shown(void) { return cur_cam; }
 int game_voice_playing(void) { return voice_playing(); }
+
+// The facing as a script set it: the PS1 keeps all 16 bits, and room 704 turns him `while it is
+// at most 0x1000`. Gone as soon as something else turns him.
+static int16_t script_dir;
 
 int game_player_member(int member, int *value)
 {
     switch (member) {
+    case 0x00: *value = player.flags | 1; return 1;
+    case 0x01: *value = player.flags_hi; return 1;
     case 0x0B: *value = player.x; return 1;
     case 0x0C: *value = player.y; return 1;
     case 0x0D: *value = player.z; return 1;
-    case 0x0F: *value = (player.dir / 8) & 0xFFF; return 1;
+    case 0x0F:
+        *value = (player.dir / 8) & 0xFFF;
+        if ((script_dir & 0xFFF) == *value)
+            *value = script_dir;
+        return 1;
+    case 0x09: *value = player.zone; return 1;
+    case 0x02: // routine 0: 1 control, 2 hurt, 3 dead, 4 the script's, 5 an enemy has him
+        *value = player.state == ST_HURT ? 2 : player.state == ST_DEAD ? 3 : player.state == ST_SCRIPT ? 4
+               : player.state == ST_GRABBED ? 5 : 1;
+        return 1;
+    case 0x03: { // routine 1: the state (docs/player-control.md 3)
+        static const uint8_t state[] = { [ST_IDLE] = 0, [ST_WALK] = 1, [ST_RUN] = 2, [ST_BACK] = 3, [ST_TURN] = 4,
+                                         [ST_AIM] = 5, [ST_FIRE] = 5, [ST_RELOAD] = 5, [ST_PICKUP] = 6,
+                                         [ST_PUSH] = 10, [ST_DEAD] = 0 };
+        *value = state[player.state];
+        return 1;
+    }
+    case 0x04: *value = player.state == ST_FIRE ? 2 : 0; return 1; // routine 2: the weapon's phase
+    case 0x06: *value = player.type; return 1;
+    case 0x07: // the weapon in hand and the status bits
+        *value = player.status | (inventory_equipped >= 0 ? inventory[inventory_equipped].item : 0);
+        return 1;
+    case 0x11: *value = player_floor(); return 1;
+    case 0x17: case 0x18: case 0x19: case 0x1A: *value = player.member[member - 0x17]; return 1;
     }
     return 0;
 }
@@ -2519,7 +3609,17 @@ void game_player_member_set(int member, int value)
     case 0x0B: player.x = (int16_t)value; break;
     case 0x0C: player.y = (int16_t)value; break;
     case 0x0D: player.z = (int16_t)value; break;
-    case 0x0F: player.dir = ((int16_t)value * 8) & 32767; break;
+    case 0x0F:
+        script_dir = (int16_t)value;
+        player.dir = (script_dir * 8) & 32767;
+        break;
+    // the weapon itself stays (weapon_chg is for that). The floor (0x11) follows from y, which
+    // the scripts set with it
+    case 0x07: player.status = value & 0xF000; break;
+    case 0x00: player.flags = (uint16_t)value; break;
+    case 0x01: player.flags_hi = (uint16_t)value; break;
+    case 0x2B: player.lock = value & 0x80; break;
+    case 0x17: case 0x18: case 0x19: case 0x1A: player.member[member - 0x17] = (int16_t)value; break;
     }
 }
 
@@ -2563,6 +3663,7 @@ int game_plc(int work_type, int index, const uint8_t *ins)
     return 1;
 }
 
+static void leon_sound(const void *bank, int sound, int level);
 // one game tick of a scripted Leon
 static void script_move_tick(void)
 {
@@ -2570,7 +3671,7 @@ static void script_move_tick(void)
     plc_tick(&player.plc, &b);
     player_body_back(&b);
     if (b.footstep)
-        sound_play(room_bank, floor_sound(), 100, 64);
+        leon_sound(room_bank, floor_sound(), 100);
     update_height();
     check_camera_switch();
 }
@@ -2591,7 +3692,7 @@ void game_cut_be_set(int cam, int n, int on)
 {
     RoomSwitch *sw = (RoomSwitch *)room.switches;
     for (int i = 0; i < room.header->num_switches; i++)
-        if (sw[i].cam0 == cam) {
+        if (cut_replace(sw[i].cam0) == cam) { // cut_replace changes the table itself on the PS1
             if (i + n < room.header->num_switches)
                 sw[i + n].role = (uint8_t)(on ? sw[i + n].role | SWITCH_ON : sw[i + n].role & ~SWITCH_ON);
             return;
@@ -2603,19 +3704,60 @@ void game_enemy_shadow(int slot, int r, int g, int b, int w, int h, int ox, int 
     enemy_set_shadow(slot, r, g, b, w, h, ox, oz);
 }
 
-// Enemy sounds get quieter with the distance to Leon (the PS1 places them in
-// 3D; this is the simple version).
+// A sound at a place in the room as the shown camera hears it (FUN_800581c8):
+// the side away from it gets quieter with the angle to the camera's view (the
+// table 0x800a0010, down to 18 at the side), both with the distance (steps of
+// 250, the table 0x800a0090), and a wall in between (box flags 0x8400, from
+// the camera to 1500 above the place) leaves 65 %. The PS1 gives the two
+// volumes to the voice; the DS has one and a pan, that halves a middle sound.
+// level: the volume of a sound right at the camera.
+static int line_blocked(int32_t x0, int32_t y0, int32_t z0, int32_t x1, int32_t y1, int32_t z1, uint16_t any);
+static void sound_at(const void *bank, int sound, int level, int32_t x, int32_t y, int32_t z)
+{
+    if (cur_cam < 0 || !room.data) {
+        sound_play(bank, sound, level, 64);
+        return;
+    }
+    const RoomCamera *c = &room.cameras[cur_cam];
+    float dx = (float)(x - c->from[0]), dy = (float)(y - c->from[1]), dz = (float)(z - c->from[2]);
+    float vx = (float)(c->to[0] - c->from[0]), vz = (float)(c->to[2] - c->from[2]);
+    int steps = (int)(sqrtf(dx * dx + dy * dy + dz * dz) / 250.0f);
+    if (steps > 127)
+        steps = 127;
+    float across = dx * vz - dz * vx, along = dx * vx + dz * vz; // > 0: on the right
+    int i = (int)(atan2f(fabsf(across), fabsf(along)) * (128.0f / 1.5707964f)), far = 127;
+    if (across != 0.0f)
+        far = i >= 128 ? 0 : i >= 26 ? 145 - i : 127 - (i * i + 49) / 98;
+    int less = steps <= 8 ? 2 * steps : steps < 27 ? 8 + steps : steps < 39 ? 35 + (steps - 27) / 2 : 41 + (steps - 39) / 3;
+    int near = 127 - less;
+    if (less < far)
+        far -= less;
+    if (line_blocked(c->from[0], c->from[1], c->from[2], x, y - 1500, z, 0x8400)) {
+        near = near * 65 / 100;
+        far = far * 65 / 100;
+    }
+    int right = across > 0.0f ? near : far, left = across > 0.0f ? far : near;
+    sound_play(bank, sound, (left + right) * level / 254, left + right ? 128 * right / (left + right) : 64);
+}
+
 void game_enemy_sound(int sound, int32_t x, int32_t z)
 {
-    float dx = (float)(x - player.x), dz = (float)(z - player.z);
-    int d = (int)sqrtf(dx * dx + dz * dz);
-    int volume = d >= 20000 ? 20 : 127 - d * 107 / 20000;
-    sound_play(enemy_bank, sound, volume, 64);
+    sound_at(enemy_bank, sound, 127, x, player.y, z);
+}
+
+static void leon_sound(const void *bank, int sound, int level) // at Leon
+{
+    sound_at(bank, sound, level, player.x, player.y, player.z);
 }
 
 void game_player_voice(int sound)
 {
-    sound_play(voice_bank, sound, 127, 64);
+    leon_sound(voice_bank, sound, 127);
+}
+
+void game_player_thud(void) // the floor's sound of a fall (its first is a step, then a running one)
+{
+    leon_sound(room_bank, floor_sound() + 2, 110);
 }
 
 // FUN_8003cf38: bites under 41 count 1.5 times; at the first drop below 0 by
@@ -2629,6 +3771,19 @@ int game_player_damage(int damage)
         return 0;
     if (player.hp < -14 || player.saved_once)
         return 2;
+    player.hp = 0;
+    player.saved_once = 1;
+    return 1;
+}
+
+// ... with the second argument 1: the hit leaves him 0 HP at least (1: it was enough to)
+int game_player_damage_spare(int damage)
+{
+    if (damage < 41)
+        damage += damage >> 1;
+    player.hp -= damage;
+    if (player.hp >= 0)
+        return 0;
     player.hp = 0;
     player.saved_once = 1;
     return 1;
@@ -2666,12 +3821,19 @@ void game_player_pose(const Model *set, int anim, int key, int32_t x, int32_t z,
 #define PLD_HURT_FRONT 3
 #define PLD_HURT_BACK 4
 #define PLD_HURT_LIGHT 5
+#define PLD_CROUCH 6
+void game_player_face(int16_t dir)
+{
+    if (player.state < ST_SCRIPT)
+        player.dir = dir;
+}
+
 void game_player_hurt(int kind)
 {
     if (player.state >= ST_SCRIPT)
         return;
-    static const uint8_t anims[3] = { PLD_HURT_LIGHT, PLD_HURT_FRONT, PLD_HURT_BACK };
-    static const int16_t push[3] = { 0, -200, 200 };
+    static const uint8_t anims[4] = { PLD_HURT_LIGHT, PLD_HURT_FRONT, PLD_HURT_BACK, PLD_HURT_LIGHT };
+    static const int16_t push[4] = { 0, -200, 200, 0 };
     player.state = ST_HURT;
     player.slope = -1;
     player.aim_raised = 0;
@@ -2681,7 +3843,481 @@ void game_player_hurt(int kind)
     player.key = 0;
     player.hurt_push = push[kind];
     player.hurt_ticks = 3;
-    game_player_voice(kind == 2 ? 2 : kind == 1 ? 1 : 0);
+    player.down = 0;
+    game_player_voice(kind == 2 ? 2 : kind ? 1 : 0); // light: 0, from behind 1 (0x8003c48c)
+}
+
+// Held by an enemy that shows his own hurt moves 3 / 4 (0x33's throws, enemy.c)
+int game_player_hurt_pose(int back, int key, int32_t x, int32_t z, int16_t dir)
+{
+    int anim = back ? PLD_HURT_BACK : PLD_HURT_FRONT, count = leon.anims[anim].count;
+    game_player_pose(&leon, anim, key < count ? key : count - 1, x, z, dir);
+    return count;
+}
+
+int game_player_hp(void) { return player.hp; }
+void game_player_hp_least(int hp) { if (player.hp < hp) player.hp = hp; }
+
+// Knocked down (player routine 2, 0x8009c428 sub 4 / 5) with the enemy's moves for Leon: kind 0
+// thrown back (0x8003c694: moves 2 and 3; only a wall behind him brings him down: 0, then he
+// lies), 1 on his face (0x8003c9d0: 5), 2 the same from key 5 at 150 a frame (0x10502). He lies
+// (4 backwards) 30 frames, longer when he is weak, each key pressed takes some off; then 1 and
+// the crouch backwards.
+enum { DOWN_BACK = 1, DOWN_STAGGER, DOWN_WALL, DOWN_FACE, DOWN_LIE, DOWN_RISE, DOWN_CROUCH,
+       DOWN_SWAT, DOWN_FLUNG, DOWN_SLID, DOWN_STRUCK, DOWN_STILL, // game_player_swatted
+       DOWN_TOSS, DOWN_TOSS_LAND, DOWN_TOSS_WALL, DOWN_TOSS_SIT, DOWN_TOSS_FALL, DOWN_TOSS_UP,
+       DOWN_TOSS_CROUCH, // game_player_tossed
+       DOWN_FLING, DOWN_FLING_LAND, DOWN_FLING_FACE, DOWN_FLING_UP, // game_player_flung
+       DOWN_STRUCK_ROOT }; // game_player_struck
+#define SND_DOWN_WALL 0x29      // 0x02290001
+#define SND_DOWN_STAGGER 0x2A   // 0x022a0001
+
+static void down_anim(int step, int anim)
+{
+    player.down = (uint8_t)step;
+    player.anim = player.down_first + anim;
+    player.key = 0;
+}
+
+void game_player_down(const Model *set, int first, int kind)
+{
+    if (player.state >= ST_SCRIPT)
+        return;
+    game_player_hurt(kind ? 2 : 1);
+    if (first + 5 >= set->header->num_anims)
+        return;
+    player.set = set;
+    player.down_first = (int16_t)first;
+    down_anim(kind ? DOWN_FACE : DOWN_BACK, kind ? 5 : 2);
+    if (kind == 2)
+        player.key = 5;
+    player.down_speed = kind == 2 ? 150 : kind ? 400 : -800;
+    player.hurt_ticks = kind ? 3 : 4; // the move eases in
+}
+
+// enemy_blocks_player, unless a scene lets him walk through them
+static int stopped_by_enemy(int32_t from_x, int32_t from_z, int32_t x, int32_t z)
+{
+    return !(player.flags & (CHAR_NO_BODY | CHAR_STAYS)) && enemy_blocks_player(from_x, from_z, x, z);
+}
+
+// Pushed (FUN_800328d4): only the walls stop him
+void game_player_shove(int32_t dx, int32_t dz)
+{
+    if (player.flags & (CHAR_NO_BODY | CHAR_STAYS))
+        return;
+    if (!blocked(player.x, player.z, player.x + dx, player.z))
+        player.x += dx;
+    if (!blocked(player.x, player.z, player.x, player.z + dz))
+        player.z += dz;
+    update_height();
+    check_camera_switch();
+}
+
+// Struck by a tentacle of the last Birkin (his routine 5, overlay 0x37 0x801056e8), with its
+// moves for him: kind 0 from behind (3) and 1 from the front (4) he staggers toward (x, z); 2 far
+// from it he flies back facing dir, until a wall (2, then 0); 3 swept off his feet toward
+// (x, z) (4 from key 7), 4 once more on the way (5). After 2 to 4 he gets up from the floor.
+void game_player_swatted(const Model *set, int first, int kind, int32_t x, int32_t z, int16_t dir)
+{
+    static const uint8_t steps[5] = { DOWN_SWAT, DOWN_SWAT, DOWN_FLUNG, DOWN_STRUCK, DOWN_STRUCK };
+    static const uint8_t anims[5] = { 3, 4, 2, 4, 5 }, keys[5] = { 0, 0, 6, 7, 0 };
+    if (player.state >= ST_SCRIPT || kind < 0 || kind > 4)
+        return;
+    game_player_hurt(kind == 1 || kind == 3 ? 2 : 1); // the voice
+    if (first + 5 >= set->header->num_anims)
+        return;
+    player.set = set;
+    player.down_first = (int16_t)first;
+    down_anim(steps[kind], anims[kind]);
+    player.key = keys[kind];
+    player.hurt_ticks = 0;
+    player.down_time = 0;
+    player.down_speed = kind < 2 ? 800 : 600;
+    player.hurt_angle = (int16_t)((int)(atan2f((float)-(z - player.z), (float)(x - player.x)) * 32768.0f / 6.2831853f) & 32767);
+    if (kind == 2)
+        player.dir = dir;
+}
+
+// ... its steps; 1: still in one of them
+static int swat_tick(void)
+{
+    int done = player.key + 1 >= player.set->anims[player.anim].count;
+    switch (player.down) {
+    case DOWN_SWAT:
+    case DOWN_STRUCK:
+        if (player.down_speed) {
+            int16_t d = player.dir;
+            player.dir = player.hurt_angle;
+            move_forward(player.down_speed);
+            player.dir = d;
+            player.down_speed >>= 1;
+            check_camera_switch();
+        }
+        if (player.anim == player.down_first + 5 && (player.key == 3 || player.key == 11))
+            game_player_thud();
+        if (!done) {
+            player.key++;
+        } else if (player.down == DOWN_SWAT) {
+            player.down = 0;
+            player.state = ST_IDLE;
+            set_anim(ANIM_IDLE);
+        } else {
+            down_anim(DOWN_STILL, 3);
+            player.down_time = 15;
+        }
+        return 1;
+    case DOWN_FLUNG: { // 800 a frame until the wall
+        int32_t x = player.x, z = player.z;
+        move_forward(-800);
+        if (!blocked(player.x, player.z, player.x - 100, player.z) &&
+            !stopped_by_enemy(player.x, player.z, player.x - 100, player.z))
+            player.x -= 100;
+        check_camera_switch();
+        int32_t mz = (800 * sinLerp(player.dir)) >> 12;
+        int stopped = abs(player.z - z - mz) > 2 || player.x == x;
+        if (!done)
+            player.key++;
+        if ((++player.down_time > 5 && stopped) || player.down_time > 60) {
+            down_anim(DOWN_SLID, 0);
+            game_player_voice(2);
+            leon_sound(room_bank, SND_DOWN_WALL, 110);
+        }
+        return 1;
+    }
+    case DOWN_SLID:
+        if (!done)
+            player.key++;
+        else
+            down_anim(DOWN_RISE, 1);
+        return 1;
+    case DOWN_STILL:
+        if (!done)
+            player.key++;
+        if (--player.down_time < 0)
+            down_anim(DOWN_RISE, 1);
+        return 1;
+    }
+    return 0;
+}
+
+// Thrown by the second tyrant (his routine 5, overlay 0x2b FUN_80101300), always the way the
+// tyrant faces, whom he looks at meanwhile. From the front (0x80104000): moves 3 and 4, on his
+// feet again; against a wall 1 and 2 and the crouch backwards. From behind (0x8010442c): on his
+// face (6), then 2 and the crouch. Nothing else hits him in it.
+static void player_turn(int16_t to, int rate) // RE2 units
+{
+    int diff = ((to - player.dir + 16384) & 32767) - 16384, step = rate * 8;
+    player.dir = (int16_t)((player.dir + (diff > step ? step : diff < -step ? -step : diff)) & 32767);
+}
+
+void game_player_tossed(const Model *set, int first, int slot)
+{
+    int dir;
+    if (player.state >= ST_SCRIPT || !enemy_member_get(slot, 0x0F, &dir))
+        return;
+    dir = (dir * 8) & 32767;
+    int behind = ((player.dir - dir + 8192) & 32767) < 16384;
+    game_player_hurt(behind ? 2 : 1); // the voice
+    if (first + 6 >= set->header->num_anims)
+        return;
+    player_turn((int16_t)(behind ? dir : (dir + 16384) & 32767), 0x200);
+    player.set = set;
+    player.down_first = (int16_t)first;
+    player.down_by = (int8_t)slot;
+    player.hurt_ticks = 0;
+    down_anim(behind ? DOWN_TOSS_FALL : DOWN_TOSS, behind ? 6 : 3);
+    player.down_time = behind ? 10 : 5;
+    player.down_speed = behind ? 300 : 700;
+}
+
+static int toss_move(int16_t dir) // 1: a wall stopped him
+{
+    int32_t x = player.x, z = player.z, v = player.down_speed;
+    int16_t d = player.dir;
+    if (v <= 0)
+        return 0;
+    player.dir = dir;
+    move_forward(v);
+    player.dir = d;
+    check_camera_switch();
+    return abs(player.x - x) + 2 < abs((v * cosLerp(dir)) >> 12) || abs(player.z - z) + 2 < abs((v * sinLerp(dir)) >> 12);
+}
+
+static int toss_keys(int n) // 1 past the last key, which stays
+{
+    int last = player.set->anims[player.anim].count - 1;
+    player.key += n;
+    if (player.key <= last)
+        return 0;
+    player.key = last;
+    return 1;
+}
+
+static int toss_tick(void)
+{
+    if (player.down < DOWN_TOSS)
+        return 0;
+    int v = 0, ex = player.x, ez = player.z;
+    enemy_member_get(player.down_by, 0x0F, &v);
+    enemy_member_get(player.down_by, 0x0B, &ex);
+    enemy_member_get(player.down_by, 0x0D, &ez);
+    int16_t dir = (int16_t)((v * 8) & 32767);
+    switch (player.down) {
+    case DOWN_TOSS: { // 700 a frame, 100 less each
+        int wall = toss_move(dir);
+        player_turn((int16_t)((int)(atan2f((float)-(ez - player.z), (float)(ex - player.x)) * 32768.0f / 6.2831853f) & 32767), 0x20);
+        toss_keys(2);
+        player.down_speed -= 100;
+        if (wall) {
+            down_anim(DOWN_TOSS_WALL, 1);
+            game_player_voice(2);
+            leon_sound(room_bank, SND_DOWN_WALL, 110);
+        } else if (--player.down_time <= 0) {
+            down_anim(DOWN_TOSS_LAND, 4);
+            player.down_time = 0;
+            leon_sound(room_bank, SND_DOWN_STAGGER, 110);
+        }
+        break;
+    }
+    case DOWN_TOSS_LAND: {
+        toss_move(dir);
+        player.down_speed = player.down_speed > 10 ? player.down_speed - 10 : 0;
+        int end = toss_keys(2), t = player.down_time++;
+        if (t >= 5 && t < 13) // his feet scrape: 0x4550448
+            roomfx_spawn(4, 0x55, player.x, player.y - 100, player.z, 0x448 / 64, 0);
+        if (end) {
+            player.down = 0;
+            player.state = ST_IDLE;
+            set_anim(ANIM_IDLE);
+        }
+        break;
+    }
+    case DOWN_TOSS_WALL:
+        if (toss_keys(2)) {
+            down_anim(DOWN_TOSS_SIT, 5); // backwards, but its counter ends at once
+            player.key = player.set->anims[player.anim].count - 1;
+        }
+        break;
+    case DOWN_TOSS_SIT:
+        down_anim(DOWN_TOSS_UP, 2);
+        player.down_time = 1;
+        break;
+    case DOWN_TOSS_FALL: { // 300 a frame, 15 less for 10 frames, then 25
+        toss_move(dir);
+        player_turn(dir, 0x20);
+        player.down_speed -= --player.down_time > 0 ? 15 : 25;
+        if (player.down_speed < 0)
+            player.down_speed = 0;
+        if (toss_keys(1)) {
+            down_anim(DOWN_TOSS_UP, 2);
+            player.down_time = 2;
+        }
+        break;
+    }
+    case DOWN_TOSS_UP: // from the wall a key a frame, else two
+        if (toss_keys(player.down_time)) {
+            player.set = &leon;
+            player.anim = PLD_CROUCH;
+            player.key = leon.anims[PLD_CROUCH].count - 1;
+            player.down = DOWN_TOSS_CROUCH;
+        }
+        break;
+    case DOWN_TOSS_CROUCH:
+        player.key -= 2;
+        if (player.key <= 0) {
+            player.key = 0;
+            player.down = 0;
+            player.state = ST_IDLE;
+            set_anim(ANIM_IDLE);
+        }
+        break;
+    }
+    return 1;
+}
+
+static void down_lie(void)
+{
+    player.down_time = player.hp < 150 ? 60 : 30;
+    if (player.hp < 70)
+        player.down_time += 50;
+    if (player.hp < 30)
+        player.down_time += 50;
+    if (player.hp == 0)
+        player.down_time += 100;
+    down_anim(DOWN_LIE, 4);
+    player.key = player.set->anims[player.anim].count - 1;
+}
+
+// Thrown by the alligator (0x80102f30 / 0x801030ac) or Mr. X (0x8010432c / 0x801044a8), player
+// routine 5: from the front he slides back and rights himself, from behind he goes down on his
+// face and gets up. He is turned once toward face by up to turn. No set: the room's moves
+void game_player_flung(const Model *set, const PlayerFling *f, int behind, int16_t face, int turn)
+{
+    if (player.state >= ST_SCRIPT)
+        return;
+    game_player_hurt(behind ? 2 : 1); // the voice
+    if (!set && rbj.data)
+        set = &rbj;
+    if (!set || f->slide >= set->header->num_anims || f->land >= set->header->num_anims)
+        return;
+    player_turn(face, turn);
+    player.set = set;
+    player.down_first = 0;
+    player.fling = *f;
+    player.hurt_ticks = 4; // the move eases in
+    player.down_speed = f->speed;
+    down_anim(behind ? DOWN_FLING_FACE : DOWN_FLING, f->slide);
+}
+
+// The grown G's swipe (0x80105c18): one whole move with its root motion
+void game_player_struck(const Model *set, int anim, int voice)
+{
+    if (player.state >= ST_SCRIPT)
+        return;
+    game_player_hurt(voice);
+    if (anim >= set->header->num_anims)
+        return;
+    player.set = set;
+    player.down_first = 0;
+    player.hurt_ticks = 0;
+    down_anim(DOWN_STRUCK_ROOT, anim);
+}
+
+static int fling_tick(void)
+{
+    if (player.down < DOWN_FLING)
+        return 0;
+    int v = player.down_speed;
+    if (v) {
+        move_forward(v);
+        check_camera_switch();
+    }
+    switch (player.down) {
+    case DOWN_FLING:
+        player.down_speed += player.fling.ease;
+        toss_keys(1);
+        if (!--player.hurt_ticks)
+            down_anim(DOWN_FLING_LAND, player.fling.land);
+        break;
+    case DOWN_FLING_LAND:
+        player.down_speed = v + player.fling.step > 0 ? 0 : v + player.fling.step;
+        if (toss_keys(2)) {
+            player.down = 0;
+            player.state = ST_IDLE;
+            set_anim(ANIM_IDLE);
+        }
+        break;
+    case DOWN_FLING_FACE:
+        player.down_speed -= player.hurt_ticks ? player.fling.ease : player.fling.step;
+        if (player.hurt_ticks)
+            player.hurt_ticks--;
+        if (player.down_speed < 0)
+            player.down_speed = 0;
+        if (toss_keys(1)) {
+            down_anim(DOWN_FLING_UP, player.fling.land);
+            player.down_speed = 0;
+        }
+        break;
+    case DOWN_FLING_UP:
+        if (toss_keys(2)) {
+            player.set = &leon;
+            player.anim = PLD_CROUCH;
+            player.key = leon.anims[PLD_CROUCH].count - 1;
+            player.down = DOWN_CROUCH;
+        }
+        break;
+    case DOWN_STRUCK_ROOT: {
+        const uint16_t *pool = player.set->anim_pool + player.set->anims[player.anim].first;
+        int was = model_frame(player.set, ANIM_FRAME(pool[player.key]))->speed[0];
+        if (toss_keys(1)) {
+            player.down = 0;
+            player.state = ST_IDLE;
+            set_anim(ANIM_IDLE);
+            break;
+        }
+        move_forward(model_frame(player.set, ANIM_FRAME(pool[player.key]))->speed[0] - was);
+        check_camera_switch();
+        break;
+    }
+    }
+    return 1;
+}
+
+static void down_tick(void)
+{
+    if (fling_tick() || toss_tick() || swat_tick())
+        return;
+    int32_t x = player.x, z = player.z, v = player.down_speed;
+    int done = player.key + 1 >= player.set->anims[player.anim].count;
+    int hit_wall = 0;
+    if (player.down <= DOWN_FACE && player.down != DOWN_WALL && v) {
+        move_forward(v);
+        int32_t mx = abs(player.x - x), mz = abs(player.z - z);
+        hit_wall = mx + 2 < abs((v * cosLerp(player.dir)) >> 12) || mz + 2 < abs((v * sinLerp(player.dir)) >> 12);
+        check_camera_switch();
+    }
+    if (player.hurt_ticks)
+        player.hurt_ticks--;
+    switch (player.down) {
+    case DOWN_BACK:
+        player.down_speed += 150;
+        if (hit_wall) {
+            down_anim(DOWN_WALL, 0);
+            leon_sound(room_bank, SND_DOWN_WALL, 110);
+            game_player_voice(2);
+        } else if (!player.hurt_ticks) {
+            down_anim(DOWN_STAGGER, 3);
+            leon_sound(room_bank, SND_DOWN_STAGGER, 110);
+        } else if (!done) {
+            player.key++;
+        }
+        return;
+    case DOWN_STAGGER:
+        player.down_speed = player.down_speed + 15 > 0 ? 0 : player.down_speed + 15;
+        break;
+    case DOWN_FACE:
+        player.down_speed -= player.hurt_ticks ? 20 : 50;
+        if (player.down_speed < 0)
+            player.down_speed = 0;
+        break;
+    case DOWN_LIE:
+        player.key = player.key > 0 ? player.key - 1 : player.set->anims[player.anim].count - 1;
+        if (pending_keys & (KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_A | KEY_B | KEY_X | KEY_Y | KEY_L | KEY_R))
+            player.down_time -= player.down_face ? 3 : 5;
+        if (--player.down_time < 0)
+            down_anim(DOWN_RISE, 1);
+        return;
+    case DOWN_CROUCH:           // the crouch backwards
+        if (--player.key <= 0) {
+            player.down = 0;
+            player.state = ST_IDLE;
+            set_anim(ANIM_IDLE);
+        }
+        return;
+    }
+    if (!done) {
+        player.key++;
+        return;
+    }
+    switch (player.down) {
+    case DOWN_STAGGER:
+        player.down = 0;
+        player.state = ST_IDLE;
+        set_anim(ANIM_IDLE);
+        break;
+    case DOWN_WALL:
+    case DOWN_FACE:
+        player.down_face = player.down == DOWN_FACE;
+        down_lie();
+        break;
+    case DOWN_RISE:
+        player.set = &leon;
+        player.anim = PLD_CROUCH;
+        player.key = leon.anims[PLD_CROUCH].count - 1;
+        player.down = DOWN_CROUCH;
+        break;
+    }
 }
 
 // Killed without being held (player routine 3, 0x8003ccd0): the PLD death
@@ -2694,11 +4330,38 @@ void game_player_killed(void)
     player.set = &leon;
     player.anim = PLD_DIE;
     player.key = 0;
+    player.down = 0;
+    player.pool = 0;
     game_player_voice(3);
+}
+
+// The end of a throw (0x801082bc step 5): on the floor he gets up (the crouch backwards); killed
+// (0x80108a30 step 5) his own death from key 85, already lying.
+void game_player_thrown(int dead)
+{
+    player.set = &leon;
+    player.down = 0;
+    if (dead) {
+        player.state = ST_DEAD;
+        player.anim = PLD_DIE;
+        int last = leon.anims[PLD_DIE].count - 1;
+        player.key = last < 85 ? last : 85;
+        player.pool = 0;
+        return;
+    }
+    player.state = ST_HURT;
+    player.anim = PLD_CROUCH;
+    player.key = leon.anims[PLD_CROUCH].count - 1;
+    player.down = DOWN_CROUCH;
+    player.hurt_ticks = 0;
 }
 
 static void hurt_tick(void)
 {
+    if (player.down) {
+        down_tick();
+        return;
+    }
     if (player.hurt_ticks) {
         player.hurt_ticks--;
         if (player.hurt_angled) {
@@ -2776,6 +4439,20 @@ static int store_item(int item, int count)
 // An item that found no room yet: handed over as soon as there is some
 // (pending_item_frame), so a key the story needs is never lost.
 static int pending_item, pending_count;
+
+// The inventory of a save from before the large weapons took two slots
+static void inventory_repair(void)
+{
+    InvSlot rest[INV_SLOTS];
+    int n = inventory_tidy(rest);
+    for (int i = 0; i < BOX_SLOTS && n; i++)
+        if (!item_box[i].item)
+            item_box[i] = rest[--n];
+    if (n) { // the box is full too: as soon as there is room
+        pending_item = rest[0].item;
+        pending_count = rest[0].count;
+    }
+}
 
 void game_item_get(int item, int count)
 {
@@ -2857,10 +4534,11 @@ static void script_fade_tick(void)
             kind = script_fades[n].kind;
         }
     }
+    int b = (most * 16 + 0x3FFF) / 0x7FFF;
+    script_dark = kind == 1 ? 0 : b;
     if (die.step != DIE_OFF)
         return; // the death sequence fades by itself
     if (most || script_fade_shown) {
-        int b = (most * 16 + 0x3FFF) / 0x7FFF;
         setBrightness(1, kind == 1 ? b : -b);
         script_fade_shown = most != 0;
     }
@@ -2869,6 +4547,7 @@ static void script_fade_tick(void)
 // The pad as the PS1's action bits (0x800c5f4c held, 0x800c5f50 new) for
 // sce_key_ck / sce_trg_ck
 static uint32_t script_pressed;       // keys pressed since the last game tick
+static int map_was_shown;             // the upper screen holds the map
 int game_keys(int pressed)
 {
     uint32_t k = pressed ? script_pressed : keysHeld();
@@ -2881,7 +4560,8 @@ int game_keys(int pressed)
 // USE on the status screen (menu.c): a herb or the spray (counted for the rank)
 void game_player_heal(int item, int amount)
 {
-    player.hp = player.hp + amount > PLAYER_HP ? PLAYER_HP : player.hp + amount;
+    int most = game_player_max_hp();
+    player.hp = player.hp + amount > most ? most : player.hp + amount;
     if (item == 0x23)
         sprays_used++;
     // the blue herb and its mixes (0x800117f0), plc_heal (item 0)
@@ -2904,9 +4584,17 @@ void game_player_poison(void)
 
 int game_player_poisoned(void) { return player.poison; }
 void game_player_cure(void) { player.poison = 0; }
+void game_partner_hp(int hp) { enemy_partner_hp_set(hp, 0); } // scd_op_89 clears her poison too
 
 static void poison_tick(void)
 {
+    static uint8_t ticks;
+    if (++ticks & 1) { // To-fu's colour
+        if (player.poison)
+            tofu_poison += tofu_poison < 64;
+        else
+            tofu_poison -= tofu_poison > 0;
+    }
     if (!player.poison || player.state == ST_DEAD)
         return;
     if (player.poison_tick--)
@@ -2916,13 +4604,72 @@ static void poison_tick(void)
         player.hp--;
 }
 
+static void clear_data(int weapons);
+static int easy_chosen, scenario_b_chosen; // below, with NEW GAME
+static uint8_t rounds;          // scenarios B finished (0x800cc77e); kept in the saves
+static int extra_type;          // the next new_game_state is an extra mode's: PLAYER_HUNK, PLAYER_TOFU, 0 none
+static uint8_t carried[8];      // flags 0x1d:0-0x3f the clear data keeps
+
 // System flag 0:0x0a: the last room faded out (700 after R700L, 703): the
 // PS1's main loop runs ENDING.BIN (0x80025ed4, sub-program 5), then the title.
 static void run_ending(void)
 {
+    pan_free(); // bg_ram is what the menus bring back
+    if (flag_get(FLAG_EXTRA_MODE)) { // 0x8011a29c
+        ending_survivor(bg_ram);
+        REG_DISPCNT |= DISPLAY_BG0_ACTIVE | DISPLAY_SPR_ACTIVE;
+        bgShow(bg_id);
+        start_game();
+        return;
+    }
     EndingStats st = { .frames = play_frames(), .saves = save_count, .sprays = sprays_used,
-                       .claire = flag_get(1, 0), .scenario_b = flag_get(1, 1), .special_weapon = flag_get(1, 8) };
+                       .claire = flag_get(1, 0), .scenario_b = flag_get(1, 1), .special_weapon = flag_get(1, 8),
+                       .easy = flag_get(1, 5), .rounds = rounds, .had_survivor = flag_get(0x1D, 0x13),
+                       .had_tofu = flag_get(0x1D, 0x14),
+                       .hint = flag_get(0x1D, 0x12) && !flag_get(FLAGS_ITEM_PICKED, 0x9C) }; // the key on Brad (103)
+    for (int i = 0; i < INV_SLOTS + BOX_SLOTS; i++) { // 0x8011c0d8
+        const InvSlot *s = i < INV_SLOTS ? &inventory[i] : &item_box[i - INV_SLOTS];
+        if (s->item == 0x12)
+            st.owned |= REWARD_GATLING;
+        else if (s->item == 0x0F && s->count == ENDLESS)
+            st.owned |= REWARD_SMG;
+        else if (s->item == 0x11 && s->count == ENDLESS)
+            st.owned |= REWARD_ROCKET;
+    }
+    int gifts = ending_gifts(&st);
+    if (!st.scenario_b && !st.easy && !flag_get(FLAGS_ITEM_PICKED, 0x9C))
+        flag_set(0x1D, 0x12, 1);
+    if (gifts & GIFT_SURVIVOR)
+        flag_set(0x1D, 0x13, 1);
+    if (gifts & GIFT_TOFU)
+        flag_set(0x1D, 0x14, 1);
+    // What the clear data keeps (0x8011c5d0): after A all of flags 0x1d - but Leon's clothes, for the
+    // PS1's B is the other character's -, after B the round and which modes there were
+    memset(carried, 0, sizeof(carried));
+    for (int i = 0; i < 64; i++)
+        if (flag_get(0x1D, i) && (st.scenario_b ? i == 0x13 || i == 0x14 : i != 5 && i != 6 && i != 0x0F))
+            carried[i >> 3] |= 1 << (i & 7);
+    if (st.scenario_b && rounds < 255)
+        rounds++;
+    easy_chosen = flag_get(0, 0x1A);
+    scenario_b_chosen = !st.scenario_b;
     ending_run(&st, bg_ram);
+    clear_data(st.easy ? 0 : st.owned | ending_rewards(&st));
+    if (gifts) {
+        music_pair(0xFF, 0x33);
+        easy_chosen = 0;
+        scenario_b_chosen = 1; // the modes keep the finished scenario's flags 1:0 and 1:1
+        for (int g = GIFT_SURVIVOR; g <= GIFT_HINT; g <<= 1) {
+            if (!(gifts & g))
+                continue;
+            ending_gift(g, bg_ram);
+            extra_type = g == GIFT_SURVIVOR ? PLAYER_HUNK : g == GIFT_TOFU ? PLAYER_TOFU : 0;
+            if (extra_type)
+                clear_data(0);
+        }
+        extra_type = 0;
+        music_stop();
+    }
     REG_DISPCNT |= DISPLAY_BG0_ACTIVE | DISPLAY_SPR_ACTIVE; // the title screen keeps what it finds
     bgShow(bg_id);
     start_game();
@@ -2955,28 +4702,29 @@ void game_enemy_member_set(int slot, int member, int value)
     enemy_member_set(slot, member, value);
 }
 
-// Does the segment p0-p1 pass through the box lo..hi? (slab test)
-static int segment_hits_box(const float p0[3], const float p1[3], const float lo[3], const float hi[3])
+// Does the segment p0-p1 pass through the box lo..hi? (slab test, the shares of the way compared as
+// fractions: exact, and no division)
+static int segment_hits_box(const int32_t p0[3], const int32_t p1[3], const int32_t lo[3], const int32_t hi[3])
 {
-    float t0 = 0.0f, t1 = 1.0f;
+    for (int k = 0; k < 3; k++) // most are beside it
+        if ((p0[k] < lo[k] && p1[k] < lo[k]) || (p0[k] > hi[k] && p1[k] > hi[k]))
+            return 0;
+    int32_t in = 0, in_of = 1, out = 1, out_of = 1;
     for (int k = 0; k < 3; k++) {
-        float d = p1[k] - p0[k];
-        if (fabsf(d) < 1e-3f) {
-            if (p0[k] < lo[k] || p0[k] > hi[k])
-                return 0;
-            continue;
+        int32_t d = p1[k] - p0[k], a = lo[k] - p0[k], b = hi[k] - p0[k];
+        if (!d)
+            continue; // (between lo and hi: above)
+        if (d < 0) {
+            int32_t t = -a;
+            a = -b;
+            b = t;
+            d = -d;
         }
-        float a = (lo[k] - p0[k]) / d, b = (hi[k] - p0[k]) / d;
-        if (a > b) {
-            float tmp = a;
-            a = b;
-            b = tmp;
-        }
-        if (a > t0)
-            t0 = a;
-        if (b < t1)
-            t1 = b;
-        if (t0 > t1)
+        if ((int64_t)a * in_of > (int64_t)in * d)
+            in = a, in_of = d;
+        if ((int64_t)b * out_of < (int64_t)out * d)
+            out = b, out_of = d;
+        if ((int64_t)in * out_of > (int64_t)out * in_of)
             return 0;
     }
     return 1;
@@ -2987,22 +4735,33 @@ static int segment_hits_box(const float p0[3], const float p1[3], const float lo
 // rectangle. A box reaches from its lowest floor up to the height in its type
 // field, so low ones like cars do not hide Leon from a zombie's eyes.
 // Does box i (with all bits of need in its flag) block the line p0-p1?
-static int sight_box_hit_flags(int i, const float p0[3], const float p1[3], uint16_t need)
+static const uint8_t skip_shape[16] = { 0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0 };
+static void box_heights(const RoomBox *b, int32_t *top, int32_t *bottom) // b->floors is not 0
 {
-    static const uint8_t skip_shape[16] = { 0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0 };
-    const RoomBox *b = &room.boxes[i];
-    if (!(b->flag & 0x2000) || (b->flag & need) != need || skip_shape[b->flag & 15] || !b->floors)
-        return 0;
-    int32_t top = -((b->type >> 11) * 100 + ((b->type >> 6) & 31) * 1800);
-    int32_t bottom = 0;
+    *top = -((b->type >> 11) * 100 + ((b->type >> 6) & 31) * 1800);
+    *bottom = 0;
     for (uint32_t f = b->floors; !(f & 1); f >>= 1)
-        bottom += FLOOR_HEIGHT;
-    const float lo[3] = { (float)b->x, (float)top, (float)b->z };
-    const float hi[3] = { (float)(b->x + b->w), (float)bottom, (float)(b->z + b->d) };
+        *bottom += FLOOR_HEIGHT;
+}
+
+static int line_hits_box(int i, const int32_t p0[3], const int32_t p1[3])
+{
+    const RoomBox *b = &room.boxes[i];
+    int32_t top, bottom;
+    if (skip_shape[b->flag & 15] || !b->floors)
+        return 0;
+    box_heights(b, &top, &bottom);
+    const int32_t lo[3] = { b->x, top, b->z }, hi[3] = { b->x + b->w, bottom, b->z + b->d };
     return segment_hits_box(p0, p1, lo, hi);
 }
 
-static int sight_box_hit(int i, const float p0[3], const float p1[3])
+static int sight_box_hit_flags(int i, const int32_t p0[3], const int32_t p1[3], uint16_t need)
+{
+    const RoomBox *b = &room.boxes[i];
+    return (b->flag & 0x2000) && (b->flag & need) == need && line_hits_box(i, p0, p1);
+}
+
+static int sight_box_hit(int i, const int32_t p0[3], const int32_t p1[3])
 {
     return sight_box_hit_flags(i, p0, p1, 0);
 }
@@ -3014,9 +4773,55 @@ static int box_holds(const RoomBox *b, int32_t x, int32_t z)
     return x >= b->x && x <= b->x + b->w && z >= b->z && z <= b->z + b->d;
 }
 
+// What the effects ask about the room (roomfx.h)
+int32_t game_effect_floor(int32_t x, int32_t y, int32_t z, int *inside)
+{
+    int32_t floor = 0, top, bottom;
+    *inside = y > 0;
+    for (int i = 0; i < room.header->num_boxes; i++) {
+        const RoomBox *b = &room.boxes[i];
+        if (!(b->flag & 0x2000) || skip_shape[b->flag & 15] || !b->floors || !box_holds(b, x, z))
+            continue;
+        box_heights(b, &top, &bottom);
+        if (y > bottom)
+            continue;
+        if (top < y)
+            *inside = 1;
+        else if (top < floor)
+            floor = top;
+    }
+    return floor;
+}
+
+int32_t game_effect_water(int32_t x, int32_t z)
+{
+    for (int i = 0; i < NUM_AOTS; i++)
+        if (aots[i].active && aots[i].type == SCE_WATER && point_in_quad(x, z, aots[i].x, aots[i].z))
+            return (int16_t)(aots[i].data[0] | aots[i].data[1] << 8);
+    return 0;
+}
+
+int game_effect_touches(int32_t x, int32_t y, int32_t z, int radius) // Leon only
+{
+    int32_t dx = x - player.x, dz = z - player.z, reach = radius + 450;
+    return dx > -reach && dx < reach && dz > -reach && dz < reach && dx * dx + dz * dz < reach * reach && y <= player.y &&
+           y > player.y - 3000;
+}
+
+// a room box with any of these flags between two points
+static int line_blocked(int32_t x0, int32_t y0, int32_t z0, int32_t x1, int32_t y1, int32_t z1, uint16_t any)
+{
+    const int32_t p0[3] = { x0, y0, z0 }, p1[3] = { x1, y1, z1 };
+    for (int i = 0; i < room.header->num_boxes; i++)
+        if ((room.boxes[i].flag & any) && !box_holds(&room.boxes[i], x0, z0) && !box_holds(&room.boxes[i], x1, z1) &&
+            line_hits_box(i, p0, p1))
+            return 1;
+    return 0;
+}
+
 int game_sight_blocked(int32_t x0, int32_t y0, int32_t z0, int32_t x1, int32_t y1, int32_t z1)
 {
-    const float p0[3] = { (float)x0, (float)y0, (float)z0 }, p1[3] = { (float)x1, (float)y1, (float)z1 };
+    const int32_t p0[3] = { x0, y0, z0 }, p1[3] = { x1, y1, z1 };
     for (int i = 0; i < room.header->num_boxes; i++)
         if (!box_holds(&room.boxes[i], x0, z0) && !box_holds(&room.boxes[i], x1, z1) && sight_box_hit(i, p0, p1))
             return 1;
@@ -3058,14 +4863,14 @@ int camera_occluded(int32_t x, int32_t y, int32_t z)
     if (die.step >= DIE_ORBIT)
         return 0; // the free camera is not where the room's walls were sorted for
     const RoomCamera *c = &room.cameras[cur_cam];
-    const float eye[3] = { (float)c->from[0], (float)c->from[1], (float)c->from[2] };
+    const int32_t eye[3] = { c->from[0], c->from[1], c->from[2] };
     // the wall must also stand between Leon and the enemy (chest high): many
     // cameras look through the room's outer walls, so the camera's line alone
     // hid Kendo's body in 101 whenever Leon walked away from it
-    const float leon[3] = { (float)player.x, (float)(player.y - 1000), (float)player.z };
-    const float mid[3] = { (float)x, (float)(y - 1000), (float)z };
+    const int32_t leon[3] = { player.x, player.y - 1000, player.z };
+    const int32_t mid[3] = { x, y - 1000, z };
     for (int h = 0; h < 2; h++) { // hidden only if feet and head (2000 up: above 1800-high boxes) are
-        const float p[3] = { (float)x, (float)(y - (h ? 2000 : 100)), (float)z };
+        const int32_t p[3] = { x, y - (h ? 2000 : 100), z };
         int hit = 0;
         for (int i = 0; i < room.header->num_boxes && i < MAX_SIGHT_BOXES && !hit; i++)
             hit = !(scripted_boxes >> i & 1) && tall_wall(i) && !stands_in(i, x, z) &&
@@ -3087,6 +4892,59 @@ int game_blocked(int32_t from_x, int32_t from_z, int32_t x, int32_t z, int32_t y
     return b || object_blocks(from_x, from_z, x, z, y);
 }
 
+// Puts an enemy's circle out of the boxes that stop enemies (FUN_80048964 with 0x400 and its
+// handlers per shape). A box he already stood in (from) is left out: the script put him there
+// (room 101's window). Returns the last box touched + 1, 0 = none.
+int game_push_out(int32_t *x, int32_t *z, int32_t from_x, int32_t from_z, int32_t radius, int32_t y)
+{
+    uint32_t floor = 1u << floor_of(y);
+    int touched = 0;
+    box_radius = radius;
+    for (int i = 0; i < room.header->num_boxes; i++) {
+        const RoomBox *b = &room.boxes[i];
+        if (!(b->floors & floor) || is_slope(b) || !(b->flag & BOX_ENEMY))
+            continue;
+        int32_t d = penetration(b, *x, *z);
+        if (d <= 0 || penetration(b, from_x, from_z) >= radius)
+            continue;
+        touched = i + 1;
+        if (b->shape >= 1 && b->shape <= 8) { // slanted or round: where the depth falls
+            int32_t gx = penetration(b, *x - 16, *z) - penetration(b, *x + 16, *z);
+            int32_t gz = penetration(b, *x, *z - 16) - penetration(b, *x, *z + 16);
+            int32_t len = root_of((int64_t)gx * gx + (int64_t)gz * gz);
+            if (len > 0) {
+                *x += (int32_t)div64((int64_t)gx * d * (1 << DIST_BITS), len);
+                *z += (int32_t)div64((int64_t)gz * d * (1 << DIST_BITS), len);
+            }
+        } else if (*x - (b->x - radius) == d) {
+            *x -= d;
+        } else if (b->x + b->w + radius - *x == d) {
+            *x += d;
+        } else if (*z - (b->z - radius) == d) {
+            *z -= d;
+        } else {
+            *z += d;
+        }
+    }
+    box_radius = PLAYER_RADIUS;
+    return touched;
+}
+
+// may an enemy that game_push_out moved stand at (x, z), though game_blocked says no? Not within
+// 100 of a box and not deeper in a room object
+int game_enemy_fits(int32_t from_x, int32_t from_z, int32_t x, int32_t z, int32_t y)
+{
+    uint32_t floor = 1u << floor_of(y);
+    int fits = !object_blocks(from_x, from_z, x, z, y);
+    box_radius = 100;
+    for (int i = 0; i < room.header->num_boxes && fits; i++) {
+        const RoomBox *b = &room.boxes[i];
+        fits = !(b->floors & floor) || is_slope(b) || !(b->flag & BOX_ENEMY) || !penetration(b, x, z);
+    }
+    box_radius = PLAYER_RADIUS;
+    return fits;
+}
+
 // the room's collision boxes (enemy.c: the lickers crawl along their sides)
 const RoomBox *game_room_boxes(int *count)
 {
@@ -3094,10 +4952,33 @@ const RoomBox *game_room_boxes(int *count)
     return room.boxes;
 }
 
-void game_play_sound(int bank, int sound)
+// se_on (scd_op_36, 0x800527a4, FUN_80057364): bank (0 the last door's: its
+// sound 1 the door falling shut, 1 the weapon's, 2 the room's, 3 the enemies',
+// 4 CORE00: voices and the menu's clicks), sound, 0 = heard the same
+// everywhere / else at a place: of nothing, Leon, the partner, enemy or object
+// n, plus s16 x, y, z.
+void game_se_on(const uint8_t *ins)
 {
-    if (bank == 2)
-        sound_play(room_bank, sound, 110, 64);
+    static const uint8_t levels[5] = { 127, 110, 110, 127, 127 };
+    if (ins[1] >= 5)
+        return;
+    const void *banks[5] = { door_bank(), weapon_bank, room_bank, enemy_bank, voice_bank };
+    if (!banks[ins[1]])
+        script_warn(3, ins[1], 0);
+    int32_t at[3] = { 0, 0, 0 };
+    int kind = ins[4], index = ins[5], dir, placed = ins[3] != 0;
+    if (placed && kind == 4 && index < MAX_OBJECTS)
+        for (int k = 0; k < 3; k++)
+            at[k] = objects[index].pos[k];
+    else if (placed && kind >= 1 && kind <= 3)
+        placed = character_place(kind == 3 ? index + 2 : kind - 1, at, &dir);
+    if (!placed) {
+        sound_play(banks[ins[1]], ins[2], levels[ins[1]], 64);
+        return;
+    }
+    for (int k = 0; k < 3; k++)
+        at[k] += (int16_t)(ins[6 + 2 * k] | ins[7 + 2 * k] << 8);
+    sound_at(banks[ins[1]], ins[2], levels[ins[1]], at[0], at[1], at[2]);
 }
 
 void game_set_box_flag(int box, int flag)
@@ -3113,7 +4994,8 @@ void game_set_box_flag(int box, int flag)
 // argv[0] names (flashcart menus pass it) or, without argv, the cartridge. With
 // a Slot-1 DLDI driver the ARM7 owns the card bus, so the ARM9 cannot read the
 // cartridge: melonDS with DLDI passes no argv and fails both ways. Then look for
-// the ROM on the SD card itself (start.command copies it there for melonDS).
+// the ROM on the SD card itself (start.command copies it there for melonDS):
+// re2ds.nds in the root, else any .nds of this build up to two folders down.
 static NitroRom sd_rom;
 static int nitro_step; // how far nitro_init got, for the error screen
 
@@ -3172,42 +5054,83 @@ static void sd_rom_close(void *user)
 
 static const NitroRomIface sd_rom_iface = { sd_rom_read, sd_rom_close };
 
+// Opens path as this very ROM and mounts its NitroFS from it. path must stay
+// valid: the reader reopens it for its other handles.
+static bool nitro_try(const char *path, bool named)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return false;
+    // only this very build: another one's files lie elsewhere in the ROM
+    static uint8_t header[0x160];
+    if (fread(header, 1, sizeof(header), f) != sizeof(header) ||
+        memcmp(header, g_envAppNdsHeader, sizeof(header)) != 0) {
+        fclose(f);
+        if (named) // a re2ds.nds of another build, for the error screen
+            nitro_step = 4;
+        return false;
+    }
+    setvbuf(f, NULL, _IOFBF, SD_BUFFER);
+    sd_files[0].f = f;
+    sd_files[0].pos = sizeof(header);
+    sd_rom_path = path;
+    nitro_step = 2;
+    NitroRomParams params = {
+        .fat_offset = g_envAppNdsHeader->fat_rom_offset,
+        .fat_sz = g_envAppNdsHeader->fat_size,
+        .fnt_offset = g_envAppNdsHeader->fnt_rom_offset,
+        .fnt_sz = g_envAppNdsHeader->fnt_size,
+        .img_offset = 0,
+    };
+    if (nitroromOpen(&sd_rom, &params, &sd_rom_iface, NULL)) {
+        nitro_step = 3;
+        return nitroFSMount(&sd_rom);
+    }
+    sd_rom_close(NULL);
+    return false;
+}
+
+// Flashcart menus without argv and renamed or filed ROMs (roms/nds/...): look
+// at every .nds file in dir and the folders below it, depth levels deep.
+static char sd_found[256];
+
+static bool nitro_scan(const char *dir, int depth)
+{
+    DIR *d = opendir(dir);
+    if (!d)
+        return false;
+    bool ok = false;
+    struct dirent *e;
+    while (!ok && (e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.')
+            continue;
+        size_t n = strlen(e->d_name);
+        if (e->d_type == DT_DIR) {
+            char sub[256];
+            if (depth > 0 && snprintf(sub, sizeof(sub), "%s%s/", dir, e->d_name) < (int)sizeof(sub))
+                ok = nitro_scan(sub, depth - 1);
+        } else if (n > 4 && strcasecmp(e->d_name + n - 4, ".nds") == 0 &&
+                   snprintf(sd_found, sizeof(sd_found), "%s%s", dir, e->d_name) < (int)sizeof(sd_found)) {
+            ok = nitro_try(sd_found, strcasecmp(e->d_name, "re2ds.nds") == 0);
+        }
+    }
+    closedir(d);
+    return ok;
+}
+
 static bool nitro_init(void)
 {
     static const char *const paths[] = { "fat:/re2ds.nds", "sd:/re2ds.nds" };
+    static const char *const roots[] = { "fat:/", "sd:/" };
     nitro_step = 1;
     if (nitroFSInit(NULL)) // also mounts the SD card (fatInitDefault)
         return true;
-    for (unsigned i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
-        FILE *f = fopen(paths[i], "rb");
-        if (!f)
-            continue;
-        // only this very build: another one's files lie elsewhere in the ROM
-        static uint8_t header[0x160];
-        if (fread(header, 1, sizeof(header), f) != sizeof(header) ||
-            memcmp(header, g_envAppNdsHeader, sizeof(header)) != 0) {
-            fclose(f);
-            nitro_step = 4;
-            continue;
-        }
-        setvbuf(f, NULL, _IOFBF, SD_BUFFER);
-        sd_files[0].f = f;
-        sd_files[0].pos = sizeof(header);
-        sd_rom_path = paths[i];
-        nitro_step = 2;
-        NitroRomParams params = {
-            .fat_offset = g_envAppNdsHeader->fat_rom_offset,
-            .fat_sz = g_envAppNdsHeader->fat_size,
-            .fnt_offset = g_envAppNdsHeader->fnt_rom_offset,
-            .fnt_sz = g_envAppNdsHeader->fnt_size,
-            .img_offset = 0,
-        };
-        if (nitroromOpen(&sd_rom, &params, &sd_rom_iface, NULL)) {
-            nitro_step = 3;
-            return nitroFSMount(&sd_rom);
-        }
-        sd_rom_close(NULL);
-    }
+    for (unsigned i = 0; i < sizeof(paths) / sizeof(paths[0]); i++)
+        if (nitro_try(paths[i], true))
+            return true;
+    for (unsigned i = 0; i < sizeof(roots) / sizeof(roots[0]); i++)
+        if (nitro_scan(roots[i], 2))
+            return true;
     return false;
 }
 
@@ -3229,20 +5152,48 @@ static void pick_enemy_bank(void)
     }
 }
 
-// The init script may test the arrival camera (VAR_CUT), e.g. room 107.
-static void enter_room(int stage, int id, int arrival_cam)
+static void player_change(void);
+
+static Aot door_noted; // the door that changes the room at the end of this tick: type 0 = none
+
+// The room's start in the PS1's order (0x800260fc-0x800262bc, the title's 0x801941ec): Leon and the
+// camera first (scripts ask for both: 104, 107, 211), then the scripts, init and all threads once
+// (script_room_enter), then every enemy its start (0x80046e3c); the picture after that (first_camera),
+// and nothing moves until it has faded in (0x800c77d8 |= 0xef000000, 0x800254d0).
+static void enter_room(int stage, int id, int32_t x, int32_t y, int32_t z, int16_t dir, int arrival_cam)
 {
+    player_change();
     load_room(stage, id); // enemy_room_reset: no voices yet
+    if (!room.data)
+        return;
+    place_player(x, y, z, dir);
     pick_enemy_bank();
     music_room(stage, id);
-    script_camera_changed(-1, arrival_cam);
+    cur_cam = arrival_cam < room.header->num_cameras ? arrival_cam : 0; // as it is: no cut_replace (107)
+    script_camera_changed(-1, cur_cam);
     script_stage = stage - 1;
+    script_room = id;
+    script_set_var(VAR_STAGE, stage - 1);
+    script_set_var(VAR_ROOM, id);
+    memset(player.member, 0, sizeof(player.member));
+    player.flags = player.flags_hi = player.lock = 0;
     memset(script_fades, 0, sizeof(script_fades)); // a fade does not outlast its room
+    script_dark = 0;
+    door_noted.type = 0;
+    pending_keys = 0; // the press that opened the door does nothing behind it
     rocket_reset();
+    scene_pose = 0;
+    torn_head.on = 0;
+    leon_tint.on = 0;
+    player.pool = 0;
     game_shake(0, 0);
+    slow_motion = 0;
+    entering = 1;
     script_room_enter(&room);
-
+    entering = 0;
+    enemy_room_start();
     pick_enemy_bank();
+    update_pose(); // he stands there in the first picture, not as he went through the door
 }
 
 // System flag 0:0x19 (0x800c77b4 bit 0x40): the PS1 sets it at boot
@@ -3259,79 +5210,133 @@ static int scenario_b_chosen;
 #define START_B_X (-17920)
 #define START_B_Z (-21722)
 #define START_B_DIR (400 * 8)
+// ... and the extra modes' (0x8011c290)
+#define EXTRA_STAGE 3
+#define EXTRA_ROOM 0x04
+#define EXTRA_CAM 3
+#define EXTRA_X (-7423)
+#define EXTRA_Z (-24492)
+#define EXTRA_DIR (2048 * 8)
 
-// Flag 3:0xa2: the status screen puts Leon's lighter (item 0x2F) into his
-// own slot while it is set (0x80063fd8); rooms 206, 20D and 403 have AOTs to
-// USE it. Of the scripts on disc 1 only room 611 sets it, and where the PS1
-// sets it for the start was not found: the DS sets it from the start (and in
-// saves from before).
+// Leon has his lighter (item 0x2F, a slot of his own) from the start: the last
+// entry of his things for a new game (table 0x800a12b4, FUN_80063868). Flag
+// 3:0xa2 only puts it back when the status screen opens (0x80063fd8); room 611
+// alone sets it, no script asks for it. Here the slot is that flag.
 static void system_flags(void)
 {
     flag_set(0, 0x19, 1);
     flag_set(3, 0xA2, 1);
 }
 
-// New game, and after Leon died (the PS1 shows "YOU DIED" and goes back to
-// the title; here the game simply starts over)
-static void new_game(void)
+#define ROOKIE_FILE 0x17 // "Hint files for the rookie mode": EASY, scenario A
+// Everything a new game starts with but the room: also the clear data's
+static void new_game_state(void)
 {
+    // rows 22 and 33 of table 0x800a12b4; their G-virus (row entry 10) is special_item's, menu.c
+    static const InvSlot hunk[INV_PLAIN] = { { 0x02, 18 }, { 0x07, 5 }, { 0x05, 8 }, { 0x14, 150 },
+                                             { 0x15, 15 }, { 0x16, 8 }, { 0x2B, 1 }, { 0x2B, 1 } };
+    static const InvSlot tofu[INV_PLAIN] = { { 0x01, 0 }, { 0x26, 1 }, { 0x26, 1 }, { 0x28, 1 } };
     memset(&die, 0, sizeof(die));
     script_state_reset();
+    player.type = (uint8_t)extra_type;
+    rounds = 0;
+    memset(&player_stash, 0, sizeof(player_stash));
     system_flags();
     flag_set(0, 0x1a, easy_chosen);
     flag_set(1, 1, scenario_b_chosen);
+    flag_set(FLAG_EXTRA_MODE, extra_type != 0);
+    script_set_var(VAR_PLAYER_TYPE, extra_type);
     play_base = 0;
     play_start = tickGetCount();
     sprays_used = 0;
     pending_item = 0;
-    music_table_reset();
+    music_table_reset(extra_type ? 2 : scenario_b_chosen);
     memset(lock_open, 0, sizeof(lock_open));
     save_count = 0;
     player.state = ST_IDLE;
-    player.hp = PLAYER_HP;
+    player.hp = game_player_max_hp();
     player.saved_once = 0;
-    // Leon starts with the knife and the H&K VP70 (rounds: unverified)
+    player.poison = 0;
+    enemy_partner_hp_set(0, 0); // 0x800cc780: 0 until room 410 (scd_op_89)
     inventory_reset();
     memset(item_box, 0, sizeof(item_box));
     files_found = 0;
     memset(map_seen, 0, sizeof(map_seen));
-    inventory_add(0x01, 0);
-    inventory_add(0x02, 18);
-    inventory_equipped = 1;
+    // table 0x800a12b4 (FUN_80063868): the handgun, loaded and in hand, and the knife
+    inventory[0] = (InvSlot){ 0x02, 18 };
+    inventory[1] = (InvSlot){ 0x01, 0 };
+    inventory_equipped = 0;
+    if (extra_type == PLAYER_HUNK)
+        memcpy(inventory, hunk, sizeof(hunk));
+    else if (extra_type == PLAYER_TOFU)
+        memcpy(inventory, tofu, sizeof(tofu));
+    if (easy_chosen) { // ... and what EASY adds
+        flag_set(1, 5, 1);
+        inventory[3] = (InvSlot){ 0x14, 120 };
+        for (int i = 1; i <= 3; i++)
+            item_box[i] = (InvSlot){ 0x23, 1 };
+        if (!scenario_b_chosen)
+            files_found |= 1u << ROOKIE_FILE;
+    }
     player.aim_target = -1;
-    enter_room(START_STAGE, scenario_b_chosen ? START_B_ROOM : START_ROOM, -1);
+}
+
+// New game, and after Leon died (the PS1 shows "YOU DIED" and goes back to
+// the title; here the game simply starts over)
+static void new_game(void)
+{
+    new_game_state();
+    if (extra_type)
+        enter_room(EXTRA_STAGE, EXTRA_ROOM, EXTRA_X, 0, EXTRA_Z, EXTRA_DIR, EXTRA_CAM);
+    else if (scenario_b_chosen)
+        enter_room(START_STAGE, START_B_ROOM, START_B_X, 0, START_B_Z, START_B_DIR, START_CAM);
+    else
+        enter_room(START_STAGE, START_ROOM, START_X, 0, START_Z, START_DIR, START_CAM);
     if (!room.data)
         fatal("room/room1000.bin missing");
-    if (scenario_b_chosen)
-        place_player(START_B_X, 0, START_B_Z, START_B_DIR, START_CAM);
-    else
-        place_player(START_X, 0, START_Z, START_DIR, START_CAM);
+    first_camera();
     objects_ready = 1;
     upload_objects();
     fade(-1);
 }
 
 // ---------------------------------------------------------------- saving
-// A frame while a choice is open on the lower screen
+// A frame while a menu is open on the lower screen
 static void choice_frame(void)
 {
     if (room.data)
         render_frame();
     swiWaitForVBlank();
+    pan_show();
     music_frame();
     voice_frame();
 }
 
 // ---------------------------------------------------------------- documents
 // The pages of a document (tools/files2ds.py: files/fileNN_P.bin, page 0 the
-// title) on the upper screen in place of the room picture: A / right / touch
+// title) in place of the room picture: A / right / touch
 // next page, left / L back, B / START closes (or A on the last page).
+// How many of its pages there are so far (FUN_80065a40: the last page's number)
+static int rookie_pages(void)
+{
+    static const struct {
+        uint8_t array, flag, last;
+    } steps[] = { { 4, 0x0F, 3 }, { 9, 0x40, 5 }, { 9, 0x3C, 6 }, { 9, 0x4F, 8 }, { 9, 0x5A, 9 },
+                  { 9, 0x69, 11 }, { 34, 0x2B, 12 }, { 3, 0x24, 14 } };
+    int last = 2;
+    for (unsigned i = 0; i < sizeof(steps) / sizeof(steps[0]); i++)
+        if (flag_get(steps[i].array, steps[i].flag))
+            last = steps[i].last;
+    return last + 1;
+}
+
 static int file_pages(int k)
 {
     static uint8_t *index;
     if (!index)
         index = asset_load("nitro:/files/index.bin", NULL);
-    return index && k >= 0 && k < index[0] ? index[1 + k] : 0;
+    int pages = index && k >= 0 && k < index[0] ? index[1 + k] : 0;
+    return k == ROOKIE_FILE && pages > rookie_pages() ? rookie_pages() : pages;
 }
 
 static void show_file_page(int k, int page)
@@ -3358,7 +5363,7 @@ static void show_file(int k)
     if (!pages)
         return;
     uint32_t layers = REG_DISPCNT & (DISPLAY_BG0_ACTIVE | DISPLAY_SPR_ACTIVE);
-    REG_DISPCNT &= ~(DISPLAY_BG0_ACTIVE | DISPLAY_SPR_ACTIVE); // no 3D, no PAUSE
+    REG_DISPCNT &= ~(DISPLAY_BG0_ACTIVE | DISPLAY_SPR_ACTIVE); // no 3D, no message
     int page = 0, shown = -1;
     for (;;) {
         if (page != shown) {
@@ -3559,18 +5564,17 @@ static void map_palette(int blink)
     pal[65] = RGB15(0, 0, 0);
     pal[240] = RGB15(31, 31, 31); // the subtitles (menu_subtitle)
     pal[255] = RGB15(0, 0, 0);
-    menu_overlay(NULL, pal);
+    menu_upper(NULL, pal);
 }
 
-// The map during play (the lower screen, menu_lower_map): the current page,
-// redrawn when the room changes. A touch on the
-// title strip shows the next page with a visited room.
+// The map (the upper screen, always): the current page, redrawn when the room changes. Y shows the
+// next page with a visited room.
 static struct {
     int page;                   // loaded page, -1 none
-    int shown_page;             // page on the screen (touch: another one)
+    int shown_page;             // page on the screen (Y: another one)
     int stage, room;            // the room the shown page was picked for
     uint8_t *img;               // the page image, 256 x 256 (values 0-15)
-    uint8_t *screen;            // 256 x 192, what is on the lower screen
+    uint8_t *screen;            // 256 x 192, what is on the upper screen
     MapPiece pieces[32];
     int count;
     int found;                  // the page's bit in FLAGS_MAP_FOUND
@@ -3578,16 +5582,43 @@ static struct {
     uint8_t found_known;
     uint32_t key;               // what the screen shows (redraw when it changes)
     int frame;
+    int off;                    // its buffers were needed for a file (spare_memory): no map in this room
+    int moved;                  // ... and lie among the rooms' files since: they go at every door
 } mapv = { .page = -1, .shown_page = -1 };
+
+// A file does not fit into the heap (assets.c): the map's 112 KB go, the screen keeps the picture
+static int spare_memory(void)
+{
+    if (!mapv.img && !mapv.screen)
+        return 0;
+    free(mapv.img);
+    free(mapv.screen);
+    mapv.img = mapv.screen = NULL;
+    mapv.page = -1;
+    mapv.off = mapv.moved = 1;
+    return 1;
+}
+
+static void map_buffers(void)
+{
+    if (!mapv.img)
+        mapv.img = malloc(256 * 256);
+    if (!mapv.screen)
+        mapv.screen = malloc(256 * 192);
+}
+
+static void map_door(void)
+{
+    if (mapv.moved)
+        spare_memory();
+    mapv.off = 0;
+}
 
 static int map_load(int page)
 {
     if (page == mapv.page)
         return 1;
-    if (!mapv.img)
-        mapv.img = malloc(256 * 256);
-    if (!mapv.screen)
-        mapv.screen = malloc(256 * 192);
+    map_buffers();
     // only the page table, the page's pieces and its picture: the whole file
     // (167 KB) was read on every page change, also while a room loads
     static uint8_t head[8 + MAP_PAGES * sizeof(MapPage)];
@@ -3648,10 +5679,10 @@ static void map_draw(int page, int here)
             }
         }
     }
-    menu_overlay(out, NULL);
+    menu_upper(out, NULL);
 }
 
-// once per DS frame while the lower screen is the map's; redraw: it was not
+// once per DS frame; redraw: the screen was drawn over
 static void map_live(int redraw)
 {
     int page = map_page(cur_stage - 1, cur_room);
@@ -3661,32 +5692,36 @@ static void map_live(int redraw)
         mapv.stage = cur_stage; // a new room: its own page again
         mapv.room = cur_room;
         mapv.shown_page = page;
+        mapv.off = 0;
     }
-    if (keysDown() & KEY_TOUCH) {
-        touchPosition t;
-        touchRead(&t);
-        if (t.py < 30) // the title strip: the next page with a visited room or its map found
-            for (int k = 1; k < MAP_PAGES; k++) {
-                int p = (mapv.shown_page + k) % MAP_PAGES;
-                if (map_seen[p] || p == page || (mapv.found_known && flag_get(FLAGS_MAP_FOUND, mapv.found_bits[p]))) {
-                    mapv.shown_page = p;
-                    game_menu_sound(4);
-                    break;
-                }
+    if ((keysDown() & KEY_Y) && !menu_has_focus() && !menu_message_open() && !term.active) {
+        // the next page with a visited room or its map found
+        for (int k = 1; k < MAP_PAGES; k++) {
+            int p = (mapv.shown_page + k) % MAP_PAGES;
+            if (map_seen[p] || p == page || (mapv.found_known && flag_get(FLAGS_MAP_FOUND, mapv.found_bits[p]))) {
+                mapv.shown_page = p;
+                game_menu_sound(4);
+                break;
             }
+        }
     }
     int show = mapv.shown_page;
-    if (!map_load(show))
+    if (mapv.off && !redraw)
+        return;
+    mapv.off = !map_load(show); // no room for it: not every frame again
+    if (mapv.off)
         return;
     // the current room blinks; no marker for Leon himself (the PS1 shows one)
     int here = show == page ? map_piece(page, cur_room) : -1;
     uint32_t key = (uint32_t)show << 26 ^ (uint32_t)(here & 31) << 21 ^ map_seen[show] * 2654435761u ^
                    (uint32_t)flag_get(FLAGS_MAP_FOUND, mapv.found) << 20;
-    if (redraw || key != mapv.key) {
+    int fresh = redraw || key != mapv.key;
+    if (fresh) {
         map_draw(show, here);
         mapv.key = key;
     }
-    map_palette((++mapv.frame >> 4) & 1);
+    if (!(++mapv.frame & 15) || fresh)
+        map_palette((mapv.frame >> 4) & 1);
 }
 
 // L on the status screen: the documents found so far
@@ -3725,7 +5760,11 @@ static int pick_slot(const char *title, int saving)
     const char *lines[SAVE_SLOTS];
     for (int i = 0; i < SAVE_SLOTS; i++) {
         const SaveSlot *s = &saves[i];
-        if (s->used)
+        if (s->used && !s->saves && (s->player_type == PLAYER_HUNK || s->player_type == PLAYER_TOFU)) // entry 17
+            snprintf(text[i], sizeof(text[i]), "%2d %s  4TH SURVIVOR", i + 1, s->player_type == PLAYER_HUNK ? "HUNK" : "TOFU");
+        else if (s->used && !s->saves) // the clear data (its names in MEM_CARD.BIN, 0x801c2da8 entries 15, 16)
+            snprintf(text[i], sizeof(text[i]), "%2d LEON  SCENARIO %s", i + 1, s->room == START_B_ROOM ? "2ND" : "1ST");
+        else if (s->used)
             snprintf(text[i], sizeof(text[i]), "%2d LEON  ROOM %d%02X  SAVE %u", i + 1, s->stage, s->room,
                      (unsigned)s->saves); // at most 28 characters
         else
@@ -3739,12 +5778,100 @@ static int pick_slot(const char *title, int saving)
     }
 }
 
+// The game as it is now into a slot
+static void save_fill(SaveSlot *s, int stage, int id, int cam)
+{
+    memset(s, 0, sizeof(*s));
+    s->used = 1;
+    s->stage = (uint8_t)stage;
+    s->room = (uint8_t)id;
+    s->cam = (uint8_t)cam;
+    s->saves = save_count;
+    s->play_frames = play_frames();
+    s->sprays = sprays_used;
+    s->hp = player.hp;
+    s->poison = player.poison;
+    s->partner_hp = (int16_t)enemy_partner_hp();
+    s->partner_poison = (uint8_t)enemy_partner_poisoned();
+    s->player_type = player.type;
+    s->stash = player_stash;
+    s->x = player.x;
+    s->y = player.y;
+    s->z = player.z;
+    s->dir = player.dir;
+    s->saved_once = player.saved_once;
+    s->equipped = (int8_t)inventory_equipped;
+    memcpy(s->inventory, inventory, sizeof(s->inventory));
+    memcpy(s->more, inventory + INV_PLAIN, sizeof(s->more));
+    memcpy(s->box, item_box, sizeof(s->box));
+    s->files = files_found;
+    memcpy(s->map_seen, map_seen, sizeof(s->map_seen));
+    memcpy(s->locks, lock_open, sizeof(s->locks));
+    script_state_get(s->script);
+    s->bgm_saved = music_table_get(s->bgm, sizeof(s->bgm)) > 0;
+    s->rounds = rounds;
+}
+
+// The clear data (ENDING.BIN step 7, FUN_8011c1bc): the start of the other
+// scenario with the special weapons in the item box from its third slot on, to
+// be saved without a ribbon. The PS1's is for the other character (after Leon A
+// Claire B, on disc 2); here it is Leon's other scenario. EASY stays EASY.
+// Steps 10 and 13 save one for an extra mode the same way (extra_type).
+// Its mark in the slot is that it was never saved at a typewriter (saves 0).
+static void clear_data(int weapons)
+{
+    static const char *const yes_no[] = { "YES", "NO" }, *const again[] = { "OK" };
+    if (!save_available())
+        return;
+    int next_rounds = extra_type ? 0 : rounds; // new_game_state starts anew
+    const char *title = extra_type == PLAYER_HUNK ? "Clear data: The 4th Survivor. Save to which file?"
+                        : extra_type              ? "Clear data: The To-fu Survivor. Save to which file?"
+                        : scenario_b_chosen       ? "Clear data: LEON, Scenario 2nd. Save to which file?"
+                                                  : "Clear data: LEON, Scenario 1st. Save to which file?";
+    for (;;) {
+        save_read(saves);
+        int n = pick_slot(title, 1);
+        if (n < 0) {
+            if (menu_choose("Go on without saving the clear data?", yes_no, 2, 1, 1, choice_frame) == 0)
+                break;
+            continue;
+        }
+        new_game_state();
+        int box = 2;
+        if (weapons & REWARD_SMG)
+            item_box[box++] = (InvSlot){ 0x0F, ENDLESS };
+        if (weapons & REWARD_ROCKET)
+            item_box[box++] = (InvSlot){ 0x11, ENDLESS };
+        if (weapons & REWARD_GATLING)
+            item_box[box++] = (InvSlot){ 0x12, 1 };
+        rounds = (uint8_t)next_rounds;
+        for (int i = 0; !extra_type && i < 64; i++)
+            flag_set(0x1D, i, carried[i >> 3] >> (i & 7) & 1);
+        player.y = 0;
+        if (extra_type) {
+            player.x = EXTRA_X;
+            player.z = EXTRA_Z;
+            player.dir = EXTRA_DIR;
+            save_fill(&saves[n], EXTRA_STAGE, EXTRA_ROOM, EXTRA_CAM);
+        } else {
+            player.x = scenario_b_chosen ? START_B_X : START_X;
+            player.z = scenario_b_chosen ? START_B_Z : START_Z;
+            player.dir = scenario_b_chosen ? START_B_DIR : START_DIR;
+            save_fill(&saves[n], START_STAGE, scenario_b_chosen ? START_B_ROOM : START_ROOM, START_CAM);
+        }
+        last_slot = n;
+        if (save_write(saves))
+            break;
+        menu_choose("The game could not be saved.", again, 1, 0, 1, choice_frame);
+    }
+}
+
 // a typewriter (AOT type 9): uses up an ink ribbon to save
 #define ITEM_INK_RIBBON 0x1E
 static void use_typewriter(void)
 {
     int ribbon = -1;
-    for (int i = 0; i < INV_SLOTS; i++)
+    for (int i = 0; i < inventory_slots(); i++)
         if (inventory[i].item == ITEM_INK_RIBBON && inventory[i].count)
             ribbon = i;
     int debug = ribbon < 0 && (keysHeld() & KEY_L); // debug: L + A saves without a ribbon
@@ -3764,38 +5891,17 @@ static void use_typewriter(void)
     int n = pick_slot("Save to which file?", 1);
     if (n < 0)
         return;
-    SaveSlot *s = &saves[n];
-    memset(s, 0, sizeof(*s));
-    s->used = 1;
-    s->stage = cur_stage;
-    s->room = cur_room;
-    s->cam = cur_cam;
-    s->saves = ++save_count;
-    s->play_frames = play_frames();
-    s->sprays = sprays_used;
-    s->hp = player.hp;
-    s->poison = player.poison;
-    s->x = player.x;
-    s->y = player.y;
-    s->z = player.z;
-    s->dir = player.dir;
-    s->equipped = inventory_equipped;
-    s->saved_once = player.saved_once;
+    save_count++;
+    InvSlot before[INV_SLOTS];
+    int in_hand = inventory_equipped;
+    memcpy(before, inventory, sizeof(before));
     if (ribbon >= 0 && --inventory[ribbon].count == 0) // the ribbon used is gone before the state is kept
-        inventory[ribbon].item = 0;
-    memcpy(s->inventory, inventory, sizeof(s->inventory));
-    memcpy(s->box, item_box, sizeof(s->box));
-    s->files = files_found;
-    memcpy(s->map_seen, map_seen, sizeof(s->map_seen));
-    memcpy(s->locks, lock_open, sizeof(s->locks));
-    script_state_get(s->script);
-    s->bgm_saved = music_table_get(s->bgm, sizeof(s->bgm)) > 0;
+        inventory_clear(ribbon);
+    save_fill(&saves[n], cur_stage, cur_room, cur_cam);
     last_slot = n;
     if (!save_write(saves)) {
-        if (ribbon >= 0) { // nothing saved: the ribbon is kept
-            inventory[ribbon].item = ITEM_INK_RIBBON;
-            inventory[ribbon].count++;
-        }
+        memcpy(inventory, before, sizeof(before)); // nothing saved: the ribbon is kept
+        inventory_equipped = in_hand;
         save_count--;
         game_show_message("The game could not be saved.");
         return;
@@ -3809,22 +5915,30 @@ static void load_game(int n)
     memset(&die, 0, sizeof(die));
     script_state_set(s->script);
     system_flags(); // saves from before it was set
-    music_table_reset();
+    if (flag_get(0, 0x1A))
+        flag_set(1, 5, 1); // the same choice in the PS1's game flags (0x801c201c)
+    rounds = s->rounds;
+    music_table_reset(flag_get(FLAG_EXTRA_MODE) ? 2 : flag_get(1, 1));
     if (s->bgm_saved) // saves from before version 2 keep the starting table
         music_table_put(s->bgm, sizeof(s->bgm));
     memcpy(lock_open, s->locks, sizeof(lock_open));
-    memcpy(inventory, s->inventory, sizeof(inventory));
+    for (int i = 0; i < 0x40; i++) // saves from before the locks were flags too
+        if (lock_open[i])
+            flag_set(FLAGS_LOCKS, i, 1);
+    memcpy(inventory, s->inventory, sizeof(s->inventory));
+    memcpy(inventory + INV_PLAIN, s->more, sizeof(s->more)); // empty in saves from before version 9
     memcpy(item_box, s->box, sizeof(item_box));
     files_found = s->files;
     memcpy(map_seen, s->map_seen, sizeof(map_seen));
     inventory_equipped = s->equipped;
+    pending_item = 0;
+    inventory_repair();
     // Builds before sce_item_get played Marvin's scene (room 202, picked flag
     // 5) without handing over the card key: give it now, unless the hall
     // terminal has had it already (4:0x46).
     int card = inventory_has(ITEM_BLUE_CARD_KEY);
     for (int i = 0; i < BOX_SLOTS; i++)
         card |= item_box[i].item == ITEM_BLUE_CARD_KEY;
-    pending_item = 0;
     if (flag_get(FLAGS_ITEM_PICKED, 5) && !flag_get(4, 0x46) && !card && !store_item(ITEM_BLUE_CARD_KEY, 1)) {
         pending_item = ITEM_BLUE_CARD_KEY; // no room at all: as soon as there is some
         pending_count = 1;
@@ -3837,22 +5951,26 @@ static void load_game(int n)
     player.state = ST_IDLE;
     player.hp = s->hp;
     player.poison = s->poison;
+    player.type = s->player_type; // 0 in saves from before version 8: Leon was played throughout
+    player_stash = s->stash;
+    enemy_partner_hp_set(s->partner_hp, s->partner_poison);
     player.poison_tick = 30;
     player.saved_once = s->saved_once;
     player.aim_target = -1;
-    enter_room(s->stage, s->room, -1);
+    script_set_var(VAR_ROOM_OLD, 255); // 0x80194114: he came through no door
+    enter_room(s->stage, s->room, s->x, s->y, s->z, s->dir, s->cam);
     if (!room.data)
         fatal("the saved room is missing");
-    place_player(s->x, s->y, s->z, s->dir, s->cam);
+    first_camera();
     objects_ready = 1;
     upload_objects();
     fade(-1);
 }
 
 // At the start and after Leon died: a new game, or one from re2ds.sav
-// The PS1 title screen (tools/title2ds.py: title/press.bin, new.bin,
-// load.bin) on the upper screen: PRESS ANY BUTTON, then NEW GAME / LOAD GAME
-// with up / down, A or START to choose. LOAD GAME without saves stays.
+// The PS1 title screen (tools/title2ds.py: title/press.bin, load.bin, new.bin,
+// option.bin) on the lower screen: PRESS ANY BUTTON, then LOAD GAME / NEW GAME /
+// OPTION with up / down, A or START to choose. LOAD GAME without saves stays.
 static void show_title(const char *name)
 {
     char path[32];
@@ -3901,14 +6019,24 @@ static int difficulty_screen(void)
     }
 }
 
+static void title_frame(void)
+{
+    swiWaitForVBlank();
+    music_frame();
+}
+
+// PRESS ANY BUTTON, then LOAD GAME / NEW GAME / OPTION (TITLE.BIN 0x80190b80). Returns the line.
+enum { TITLE_LOAD, TITLE_NEW, TITLE_OPTION };
 static int title_screen(void)
 {
+    static const char *const pictures[] = { "load", "new", "option" };
     uint32_t layers = REG_DISPCNT & (DISPLAY_BG0_ACTIVE | DISPLAY_SPR_ACTIVE);
     REG_DISPCNT &= ~(DISPLAY_BG0_ACTIVE | DISPLAY_SPR_ACTIVE);
     bgShow(bg_id);
     show_title("press");
     setBrightness(1, 0);
-    setBrightness(2, -16); // the lower screen stays black (it holds leftovers until the status screen draws)
+    setBrightness(2, -16); // no map yet: the upper screen stays black
+    menu_upper_clear();
     for (;;) { // PRESS ANY BUTTON
         swiWaitForVBlank();
         scanKeys();
@@ -3916,56 +6044,46 @@ static int title_screen(void)
             break;
     }
     game_menu_sound(5);
-    int sel = any_save() ? 1 : 0, shown = -1;
+    int sel = any_save() ? TITLE_LOAD : TITLE_NEW, shown = -1;
     for (;;) {
         if (sel != shown) {
-            show_title(sel ? "load" : "new");
+            show_title(pictures[sel]);
             shown = sel;
         }
         swiWaitForVBlank();
         scanKeys();
         uint32_t down = keysDown();
-        if (down & (KEY_UP | KEY_DOWN)) {
-            sel ^= 1;
+        if (((down & KEY_UP) && sel > TITLE_LOAD) || ((down & KEY_DOWN) && sel < TITLE_OPTION)) {
+            sel += (down & KEY_UP) ? -1 : 1;
             game_menu_sound(4);
         } else if (down & (KEY_A | KEY_START)) {
-            if (sel == 1 && !any_save()) {
+            if (sel == TITLE_LOAD && !any_save()) {
                 game_menu_sound(7); // nothing to load
                 continue;
             }
             game_menu_sound(5);
-            if (sel == 0 && !difficulty_screen()) {
-                shown = -1; // back to NEW GAME / LOAD GAME
+            if (sel == TITLE_OPTION) { // 0x80191660
+                int reset = options_run(title_frame);
+                if (reset)
+                    break;
+                continue;
+            }
+            if (sel == TITLE_NEW && !difficulty_screen()) {
+                shown = -1; // back to the menu
                 continue;
             }
             break;
         }
     }
     setBrightness(1, -16); // the room fades in as after the movie
-    setBrightness(2, 0);
     REG_DISPCNT |= layers;
     return sel;
 }
 
-static void start_game(void)
+// The opening (Leon meets Claire, the tanker crash); B has its own (OPN2NDRL)
+static void play_opening(int scenario_b)
 {
-    for (;;) {
-        if (title_screen() == 0) {
-            static const char *const scenarios[2] = { "LEON A", "LEON B" };
-            int n = menu_choose("Which scenario?", scenarios, 2, 0, 1, choice_frame);
-            if (n < 0)
-                continue;
-            scenario_b_chosen = n;
-            break;
-        }
-        int n = pick_slot("Load which file?", 0);
-        if (n >= 0) {
-            load_game(n);
-            return;
-        }
-    }
-    // NEW GAME: the opening (Leon meets Claire, the tanker crash) first; B its own (OPN2NDRL)
-    if (scenario_b_chosen) {
+    if (scenario_b) {
         if (!skip_movies)
             movie_play("opn2r");
     } else if (!skip_movies && !movie_play("opn1")) {
@@ -3973,53 +6091,181 @@ static void start_game(void)
     }
     movie_end();
     setBrightness(1, -16);
-    new_game();
 }
 
-// ---------------------------------------------------------------- triggers
-static void use_door(const Aot *a)
+static void play_reset(void);
+static void start_game(void)
 {
-    const uint8_t *d = a->data;
-    int16_t nx = d[0] | d[1] << 8, ny = d[2] | d[3] << 8, nz = d[4] | d[5] << 8;
-    int16_t ndir = d[6] | d[7] << 8;
-    // copy everything now: enter_room() runs the new room's scripts, which
-    // overwrite this AOT slot (a->data) with their own AOTs
-    int stage = d[8] + 1, id = d[9], cam = d[10], key_id = d[15], key_type = d[16];
-    int door_type = d[12], door_variant = d[13];
-
-    // key id = 0x80 | lock number (shared by both sides of the door), key type
-    // = item that opens it. 0xFE / 0xFF mark the two sides of a door that is
-    // opened from one side only (which side is which is still a guess).
-    if (key_id && !lock_open[key_id & 0x7F]) {
-        if (keysHeld() & KEY_L) {
-            lock_open[key_id & 0x7F] = 1; // debug: L + A opens every lock
-        } else if (key_type == 0xFE) {
-            lock_open[key_id & 0x7F] = 1;
-            game_show_message("You unlocked the door.");
-            return;
-        } else if (key_type == 0xFF) {
-            game_show_message("It's locked from the other side.");
-            return;
-        } else if (inventory_has(key_type)) {
-            lock_open[key_id & 0x7F] = 1;
-            game_show_message("You used the key.");
-            return;
-        } else {
-            game_show_message("It's locked.");
+    bars_level = 0; // 0x8002a6a0
+    play_reset();
+    for (;;) {
+        int line = title_screen();
+        if (line == TITLE_OPTION) // RESET THE GAME?
+            continue;
+        if (line == TITLE_NEW) {
+            static const char *const scenarios[] = { "LEON A", "LEON B", "HUNK (debug)", "TO-FU (debug)" };
+#ifdef DEBUG_HEAP
+            int lines = 4; // the extra modes without having earned them, to test them
+#else
+            int lines = 2;
+#endif
+            int n = menu_choose("Which scenario?", scenarios, lines, 0, 1, choice_frame);
+            if (n < 0)
+                continue;
+            scenario_b_chosen = n > 0;
+            extra_type = n == 2 ? PLAYER_HUNK : n == 3 ? PLAYER_TOFU : 0;
+            if (extra_type)
+                easy_chosen = 0; // there are none on EASY
+            break;
+        }
+        int n = pick_slot("Load which file?", 0);
+        if (n >= 0) {
+            // a clear data starts with it as well (OPENING.BIN 0x801bf734), but for the extra modes'
+            if (!saves[n].saves && saves[n].stage != EXTRA_STAGE)
+                play_opening(saves[n].room == START_B_ROOM);
+            load_game(n);
+            setBrightness(2, 0);
             return;
         }
     }
+    if (!extra_type)
+        play_opening(scenario_b_chosen);
+    setBrightness(2, 0);
+    new_game();
+    extra_type = 0;
+}
+
+// RESET THE GAME? YES in the options (0x800c77b4 bit 0x1000): the title screen
+static void reset_game(void)
+{
+    voice_stop();
+    music_stop();
+    fade(1);
+    start_game();
+}
+
+// ---------------------------------------------------------------- triggers
+#define SND_LOCKED 0x16 // the room bank's sounds of the locks
+#define SND_KEY 0x25
+#define SND_UNLOCK 0x26
+static int key_used;    // the key just used: does he need it any more? (0x8004dec0)
+static int key_asking;  // "This key is useless now." is open
+
+// The system messages 12.. of a locked door, by the key it wants (0x8004de58: item - 76)
+static const char *locked_text(int key)
+{
+    switch (key) {
+    case 0x59: return "It's locked.\fA spade is etched under\nthe key hole.";
+    case 0x5A: return "It's locked.\fA diamond is etched under\nthe key hole.";
+    case 0x5B: return "It's locked.\fA heart is etched under\nthe key hole.";
+    case 0x5C: return "It's locked.\fA club is etched under\nthe key hole.";
+    case 0x5F: return "It's locked.\fThe door is marked\nPower Room.";
+    case 0x61: return "The door is opened with a\ncard key.";
+    case 0x62: return "It's locked.\fIt's a keyhole for the\n\x01Master Key\x01.";
+    }
+    return "It's locked.";
+}
+
+// After "You have used the ...": a key comes with as many uses as it has doors; with the last
+// one gone it can be thrown away.
+static void key_step(void)
+{
+    if (key_asking) {
+        if (!flag_get(11, 0x1F)) // yes
+            inventory_use_one(key_asking);
+        key_asking = 0;
+        return;
+    }
+    for (int i = 0; i < inventory_slots(); i++)
+        if (inventory[i].item == key_used) {
+            if (inventory[i].count > 1) {
+                inventory[i].count--;
+            } else {
+                key_asking = key_used;
+                game_show_message("This key is useless now.\nDiscard?\v");
+            }
+            break;
+        }
+    key_used = 0;
+}
+
+// The locks are flags 0x1f:n on the PS1 (0x800cc630, n = id & 0x3F; 0x8004dd50), which scripts set
+// and ask for as well (304 opens 114's and 20B's doors for the extra modes)
+static int lock_opened(int id) { return lock_open[id & 0x7F] || flag_get(FLAGS_LOCKS, id & 0x3F); }
+static void lock_set(int id)
+{
+    lock_open[id & 0x7F] = 1;
+    flag_set(FLAGS_LOCKS, id & 0x3F, 1);
+}
+
+// A door only notes itself (0x8004de7c), from a script as from Leon: the rest of the frame still
+// belongs to this room, the main loop changes it at the start of the next one (0x80025230).
+static void use_door(const Aot *a)
+{
+    int key_id = a->data[15], key_type = a->data[16];
+
+    if (player.on_object >= 0) // 0x8004dce8: not while he stands on an object
+        return;
+    // key id = 0x80 | lock number (shared by both sides of the door), key type
+    // = item that opens it; 0xFE the side a door is unlocked from without one,
+    // 0xFF the side it is only locked on (0x8004dcbc).
+    if (key_id && !lock_opened(key_id)) {
+        if (keysHeld() & KEY_L) {
+            lock_set(key_id); // debug: L + A opens every lock
+        } else if (key_type == 0xFE) {
+            lock_set(key_id);
+            room_sound(SND_UNLOCK);
+            game_show_message("You unlocked it.");
+            return;
+        } else if (key_type == 0xFF) {
+            room_sound(SND_LOCKED);
+            game_show_message("It's locked from\ninside.");
+            return;
+        } else if (inventory_has(key_type)) {
+            static char text[64];
+            lock_set(key_id);
+            key_used = key_type;
+            room_sound(SND_KEY);
+            snprintf(text, sizeof(text), "You have used the\n\x01%s\x01.", item_name(key_type));
+            game_show_message(text);
+            return;
+        } else {
+            room_sound(SND_LOCKED);
+            game_show_message(locked_text(key_type));
+            return;
+        }
+    }
+    door_noted = *a;
+}
+
+static void change_room(void)
+{
+    const Aot door = door_noted; // the new room's scripts set AOTs of their own
+    const uint8_t *d = door.data;
+    int16_t nx = d[0] | d[1] << 8, ny = d[2] | d[3] << 8, nz = d[4] | d[5] << 8;
+    int16_t ndir = d[6] | d[7] << 8;
+    int stage = d[8] + 1, id = d[9], cam = d[10];
+    int door_type = d[12], door_variant = d[13];
+    door_noted.type = 0;
 
     // Door sequence (door.c): the PS1 loads the next room while the door
     // program of the door file plays; here the room
     // is loaded behind a black screen first, then the program runs.
     fade(1);
-    enter_room(stage, id, cam);
-    place_player(nx, ny, nz, ndir * 8, cam);
+    // Before the new room's scripts run, as on the PS1 (0x800260a4): the room he leaves, and
+    // Leon on the other side (400 and 403 ask for his floor)
+    script_set_var(VAR_ROOM_OLD, cur_stage << 8 | cur_room);
+    enter_room(stage, id, nx, ny, nz, ndir * 8, cam);
+    first_camera();
     // byte 12 = door type; type t loads disc file 0xD7 + t (table 0x80092948),
     // whose sector (table 0x8009146c) is that of DOORtt.DO2 (checked: file
     // 0xD7 starts at LBA 0xBA41 = DOOR00)
     if (door_begin(door_type, door_variant)) {
+        int no_leon = !door_texture(); // the new room's enemies fill the texture memory (405, 30B)
+        if (no_leon) {
+            glDeleteTextures(leon.header->num_pages, leon_tex);
+            door_texture();
+        }
         bgHide(bg_id);
         while (door_frame()) {
             scanKeys();
@@ -4030,6 +6276,8 @@ static void use_door(const Aot *a)
             voice_frame();
         }
         door_end();
+        if (no_leon)
+            upload_leon_textures();
         setBrightness(1, -16);
         bgShow(bg_id);
     }
@@ -4047,9 +6295,7 @@ static void use_door(const Aot *a)
 // animation backwards up again; ST_PICKUP). The answer comes in flag 11:0x1F
 // when the box closes. With system flag 0:0x19 ink ribbons come as 2.
 static Aot *pickup;
-static Aot *crouch_for;              // the item Leon crouches for
 static uint8_t crouch_phase;         // 0 down, 1 the question, 2 up
-#define PLD_CROUCH 6
 static void item_question(Aot *a);
 
 // SCE_DRAWER (0x8004e7d4, rooms 10E, 113, 115, 201): data[0] its lock (the
@@ -4072,7 +6318,7 @@ static void drawer_step(void)
     if (flag_get(11, 0x1F)) // no
         return;
     flag_set(FLAGS_DRAWER, a->data[0], 1);
-    inventory_remove(ITEM_SMALL_KEY);
+    inventory_use_one(ITEM_SMALL_KEY);
     open_drawer(a);
 }
 
@@ -4081,11 +6327,11 @@ static void open_drawer(Aot *a)
     int slot = a->data[1], cam = a->data[2];
     Aot *it = slot < NUM_AOTS ? &aots[slot] : NULL;
     if (!it || !it->active || it->type != SCE_ITEM ||
-        flag_get(FLAGS_ITEM_PICKED, it->data[4] | it->data[5] << 8)) {
+        flag_get(flags_item_picked(), it->data[4] | it->data[5] << 8)) {
         game_show_message("There's nothing else in it.");
         return;
     }
-    if (!flag_get(FLAGS_DRAWER, a->data[0])) {
+    if (!flag_get(FLAGS_DRAWER, a->data[0]) && !flag_get(FLAGS_LOCKS, a->data[0] & 0x3F)) { // 10E's and 115's scripts open theirs
         if (inventory_has(ITEM_SMALL_KEY)) {
             drawer_asking = a;
             game_show_message("Will you use the\n\x01Small Key\x01?\v");
@@ -4094,7 +6340,7 @@ static void open_drawer(Aot *a)
         }
         return;
     }
-    game_play_sound(2, SND_DRAWER);
+    room_sound(SND_DRAWER);
     if (cam < room.header->num_cameras && cam != cur_cam) {
         drawer_cam = cur_cam;
         set_camera(cam);
@@ -4114,10 +6360,12 @@ static void pickup_step(void)
         return; // no
     int item = a->data[0] | a->data[1] << 8, amount = a->data[2] | a->data[3] << 8;
     if (!inventory_add(item, amount)) {
-        game_show_message("You can't carry any\nmore items.");
+        game_show_message(item_large(item) && inventory_free() == 1
+                              ? "You need two item\nspaces to obtain\nthis item." // 0x80098c71
+                              : "You can't carry any\nmore items.");
         return;
     }
-    flag_set(FLAGS_ITEM_PICKED, a->data[4] | a->data[5] << 8, 1);
+    flag_set(flags_item_picked(), a->data[4] | a->data[5] << 8, 1);
     a->active = 0;
     game_object_hide(a->data[6]);
 }
@@ -4148,7 +6396,7 @@ static void trigger(Aot *a)
         if (item >= FIRST_FILE && item < FIRST_FILE + NUM_FILES) {
             // a document: read at once, then kept in the files (L on the status screen)
             files_found |= 1u << (item - FIRST_FILE);
-            flag_set(FLAGS_ITEM_PICKED, picked, 1);
+            flag_set(flags_item_picked(), picked, 1);
             a->active = 0;
             game_object_hide(a->data[6]);
             show_file(item - FIRST_FILE);
@@ -4200,11 +6448,24 @@ static void trigger(Aot *a)
     }
 }
 
-// aot_on (scd_op_47): the AOT's handler, as if Leon had used it
+// aot_on (scd_op_47): the AOT's handler, as if Leon had used it. The room changes when all scripts
+// had their turn (use_door): 410 and 505 set flags behind a door.
 void game_aot_on(int n)
 {
     if (n >= 0 && n < NUM_AOTS && aots[n].type)
         trigger(&aots[n]);
+}
+
+// The start of a PS1 frame: the noted door, then the scripts - in the new room the second time then.
+static void scripts_and_doors(void)
+{
+    if (door_noted.type)
+        change_room();
+    script_tick();
+    if (door_noted.type) { // a script's: nothing moves any more in this room (0x800c77d8 |= 0xff000000)
+        change_room();
+        script_tick();
+    }
 }
 
 // SCE_DAMAGE (0x8004e61c): once per hit lock (obj+0x1d3 & 0x80; here while
@@ -4241,17 +6502,24 @@ static void aot_damage(const Aot *a)
 // flag is set. The item AOTs set flag 10:item - what the status screen lets
 // him USE there (rooms 108, 10B, 206, 20D, 403 ...).
 #define AOT_SAT_HERE 0x40
-static void check_aots(uint32_t pressed)
+// scene: a script holds the controls (2:7). The PS1 looks at the areas then as well (0x8004eddc);
+// here only at the doors a script walks him into (the lift of 601: event 2).
+static void check_aots(uint32_t pressed, int scene)
 {
     int floor = player_floor();
     int32_t px = player.x + ((DOOR_REACH * cosLerp(player.dir)) >> 12);
     int32_t pz = player.z - ((DOOR_REACH * sinLerp(player.dir)) >> 12);
-    near_aot = NULL;
+    if (!scene)
+        near_aot = NULL;
     for (int i = 0; i < NUM_AOTS; i++) {
         Aot *a = &aots[i];
         if (!a->active || !(a->sat & AOT_SAT_PLAYER) || (a->floor != 255 && a->floor != floor))
             continue;
+        if (scene && (a->type != SCE_DOOR || (a->sat & AOT_SAT_MANUAL)))
+            continue;
         int inside = point_in_quad(player.x, player.z, a->x, a->z);
+        if (a->type && !(a->sat & AOT_SAT_MANUAL) && (a->sat & AOT_SAT_HERE) && inside)
+            player.zone = (uint8_t)i;
         if (a->type == SCE_FLAG_CHG || a->type == SCE_WATER || a->type == SCE_DAMAGE) {
             int var = (a->sat & AOT_SAT_HERE) && inside ? VAR_AOT_HERE
                     : (a->sat & AOT_SAT_FRONT) && point_in_quad(px, pz, a->x, a->z) ? VAR_AOT_FRONT : -1;
@@ -4291,10 +6559,10 @@ static void move_forward(int32_t dist)
     int32_t dx = (dist * cosLerp(player.dir)) >> 12;
     int32_t dz = -((dist * sinLerp(player.dir)) >> 12);
     if (!blocked(player.x, player.z, player.x + dx, player.z) &&
-        !enemy_blocks_player(player.x, player.z, player.x + dx, player.z))
+        !stopped_by_enemy(player.x, player.z, player.x + dx, player.z))
         player.x += dx;
     if (!blocked(player.x, player.z, player.x, player.z + dz) &&
-        !enemy_blocks_player(player.x, player.z, player.x, player.z + dz))
+        !stopped_by_enemy(player.x, player.z, player.x, player.z + dz))
         player.z += dz;
     update_height();
 }
@@ -4456,7 +6724,7 @@ static int object_hits_object(int n, const ObjBox *b)
 {
     ObjBox o;
     for (int k = 0; k < MAX_OBJECTS; k++) {
-        if (k == n || !object_box(k, &o))
+        if (k == n || (objects[n].flags_hi & objects[k].flags_hi & OBJ_HI_APART) || !object_box(k, &o))
             continue;
         int32_t dy = b->cy - o.cy, ty = b->hy + o.hy;
         if (iabs32(b->cx - o.cx) <= b->hx + o.hx && iabs32(b->cz - o.cz) <= b->hz + o.hz && dy > -ty && dy < ty)
@@ -4506,7 +6774,7 @@ static void object_fall_tick(int n)
         if (objects[n].pos[1] > objects[n].fall_ground) {
             objects[n].pos[1] = objects[n].fall_ground;
             objects[n].fall = 3;
-            sound_play(room_bank, floor_sound() + 1, 110, 64);
+            leon_sound(room_bank, floor_sound() + 1, 110);
         }
         break;
     }
@@ -4551,11 +6819,44 @@ static void objects_aots(void)
     }
 }
 
+// The enemies' AOTs (SAT bit 1): the number of each one's last area goes to its member 9, which
+// the room scripts compare: zombies at the gates of rooms 102 and 11D, those of 100 and 104 that
+// are moved to where Leon comes along. SCE_FLAG_CHG works for them as for Leon (room 615).
+#define AOT_SAT_ENEMY 0x02
+static void enemies_aots(void)
+{
+    uint32_t any = 0;
+    for (int i = 0; i < NUM_AOTS && i < 32; i++)
+        if (aots[i].active && aots[i].type && (aots[i].sat & AOT_SAT_ENEMY) && (aots[i].sat & AOT_SAT_HERE) &&
+            !(aots[i].sat & AOT_SAT_MANUAL))
+            any |= 1u << i;
+    if (!any)
+        return;
+    int x, y, z, on;
+    for (int n = 0; n < 32; n++) {
+        if (!enemy_member_get(n, 0, &on) || !on || !enemy_member_get(n, 0x0B, &x) ||
+            !enemy_member_get(n, 0x0C, &y) || !enemy_member_get(n, 0x0D, &z))
+            continue;
+        int floor = floor_of(y);
+        for (int i = 0; i < NUM_AOTS && i < 32; i++) {
+            const Aot *a = &aots[i];
+            if (!(any & 1u << i) || (a->floor != 255 && a->floor != floor) || !point_in_quad(x, z, a->x, a->z))
+                continue;
+            enemy_member_set(n, 9, i);
+            if (a->type == SCE_FLAG_CHG)
+                flag_set(a->data[0] | a->data[1] << 8, a->data[2] | a->data[3] << 8, a->data[4] | a->data[5] << 8);
+        }
+    }
+}
+
 static void objects_tick(void)
 {
     player.pushing = 0;
     if (flag_get(2, 4))
         return;
+    for (int n = 0; n < MAX_OBJECTS; n++) // FUN_8003353c, FUN_80033678 case 2
+        if (objects[n].placed && objects[n].anim == 0x82 && ++objects[n].tick >= objects[n].hold * objects[n].frames)
+            objects[n].tick = 0;
     ObjBox b;
     int touched = 0, faced = -1;
     int pfloor = player_floor();
@@ -4664,6 +6965,101 @@ static void object_world(int n, int32_t out[3], int depth)
     out[0] = base[0] + ((c * local[0] + s * local[2]) >> 12);
     out[1] = base[1] + local[1];
     out[2] = base[2] + ((-s * local[0] + c * local[2]) >> 12);
+}
+
+// A point in the frame of object n (its matrix, obj+0x54) in the room: turned
+// as object_local_matrix draws it, through what it hangs on
+static void object_point(int n, const int32_t local[3], int32_t out[3], int depth)
+{
+    float p[3] = { (float)local[0], (float)local[1], (float)local[2] };
+    for (int k = 2; k >= 0; k--) { // Rx * Ry * Rz
+        int i = (k + 1) % 3, j = (k + 2) % 3;
+        float a = objects[n].dir[k] * (6.2831853f / 4096.0f), c = cosf(a), s = sinf(a);
+        float t = c * p[i] - s * p[j];
+        p[j] = s * p[i] + c * p[j];
+        p[i] = t;
+    }
+    int32_t at[3];
+    for (int k = 0; k < 3; k++)
+        at[k] = objects[n].pos[k] + (int32_t)p[k];
+    memcpy(out, at, sizeof(at));
+    int kind = objects[n].parent & 0xC0, k = objects[n].parent & 0x3F, who = kind == 0x40 ? 0 : k;
+    if (object_on_part(n)) {
+        if (who == 0)
+            leon_point(objects[n].part & 0x7F, at, out);
+        else
+            enemy_part_point(who == 1 ? PARTNER_SLOT : who - 2, objects[n].part & 0x7F, at, out);
+    } else if (kind == 0xC0) {
+        if (k < MAX_OBJECTS && k != n && depth < 4 && objects[k].placed)
+            object_point(k, at, out, depth + 1);
+    } else if (kind) {
+        character_point(who, at, out);
+    }
+}
+
+int game_object_point(int n, const int32_t local[3], int32_t out[3])
+{
+    if (n < 0 || n >= MAX_OBJECTS || !objects[n].placed)
+        return 0;
+    object_point(n, local, out, 0);
+    return 1;
+}
+
+// Object n hangs on that part of an enemy from now on (slot -1: on nothing), where it is and turned
+// as it is (0x801018a8: its matrix in the part's frame)
+void game_object_hang(int n, int slot, int part)
+{
+    static const int32_t axes[4][3] = { { 0, 0, 0 }, { 4096, 0, 0 }, { 0, 4096, 0 }, { 0, 0, 4096 } };
+    int32_t o[4][3], f[4][3];
+    for (int k = 0; k < 4; k++)
+        if (!game_object_point(n, axes[k], o[k]) ||
+            (slot >= 0 ? !enemy_part_point(slot, part, axes[k], f[k]) : (memcpy(f[k], axes[k], sizeof(f[k])), 0)))
+            return;
+    float m[3][3]; // the object's axes in the frame: m[row][axis]
+    int32_t at[3];
+    for (int r = 0; r < 3; r++) {
+        float d = 0;
+        for (int a = 0; a < 3; a++) {
+            m[r][a] = 0;
+            for (int j = 0; j < 3; j++)
+                m[r][a] += (float)(f[r + 1][j] - f[0][j]) * (float)(o[a + 1][j] - o[0][j]) / (4096.0f * 4096.0f);
+        }
+        for (int j = 0; j < 3; j++)
+            d += (float)(f[r + 1][j] - f[0][j]) * (float)(o[0][j] - f[0][j]) / 4096.0f;
+        at[r] = (int32_t)d;
+    }
+    // m = Rx * Ry * Rz (object_local_matrix)
+    float turn = 4096.0f / 6.2831853f, sy = m[0][2] > 1 ? 1 : m[0][2] < -1 ? -1 : m[0][2];
+    objects[n].dir[0] = (int16_t)(atan2f(-m[1][2], m[2][2]) * turn);
+    objects[n].dir[1] = (int16_t)(asinf(sy) * turn);
+    objects[n].dir[2] = (int16_t)(atan2f(-m[0][1], m[0][0]) * turn);
+    objects[n].parent = slot < 0 ? 0 : slot == PARTNER_SLOT ? 0x81 : 0x80 | (slot + 2);
+    objects[n].part = slot < 0 ? 0 : 0x80 | part;
+    for (int k = 0; k < 3; k++)
+        objects[n].pos[k] = at[k];
+}
+
+// 0x80052db4: whose frame an effect of the scripts is in (roomfx.c), and
+// where a point of it is in the room; 0: the owner is not there
+int game_effect_place(int kind, int index, const int32_t local[3], int32_t out[3])
+{
+    kind &= 0xFF;
+    if (kind & 0x80) { // a part of Leon, the partner or an enemy
+        int who = kind >> 5 & 3, part = kind & 0x1F;
+        if (who == 0)
+            leon_point(part, local, out);
+        return who == 0 || (who < 3 && enemy_part_point(who == 1 ? PARTNER_SLOT : index, part, local, out));
+    }
+    if (kind == 4) {
+        if (index < 0 || index >= MAX_OBJECTS || !objects[index].placed)
+            return 0;
+        object_point(index, local, out, 0);
+        return 1;
+    }
+    if (kind >= 1 && kind <= 3)
+        return character_point(kind == 3 ? index + 2 : kind - 1, local, out);
+    memcpy(out, local, 3 * sizeof(out[0]));
+    return kind == 0;
 }
 
 // super_set (scd_op_48, 0x80051888): the work object hangs on the room (0),
@@ -4834,13 +7230,13 @@ static void push_tick(void)
             player.anim = PLD_PUSH_START;
             player.key = leon.anims[PLD_PUSH_START].count - 1;
             player.push_step = 6;
-            sound_play(room_bank, SND_PUSH_END, 110, 64);
+            leon_sound(room_bank, SND_PUSH_END, 110);
             break;
         }
         int prev = player.key;
         player.key = (player.key + 1) % a->count;
         if (player.key == 1)
-            sound_play(room_bank, SND_PUSH, 110, 64);
+            leon_sound(room_bank, SND_PUSH, 110);
         int32_t s0 = player.key == 0 ? 0 : model_frame(&leon, ANIM_FRAME(leon.anim_pool[a->first + prev]))->speed[0];
         int32_t s1 = model_frame(&leon, ANIM_FRAME(leon.anim_pool[a->first + player.key]))->speed[0];
         // The move walks 571 in its first 18 keys and stands (or steps back a
@@ -4906,6 +7302,7 @@ static const Weapon weapons[] = {
     { 0x0F, 0, { 4, 4, 4 }, 0, { 8, 30 }, { 4, 3 }, 1, { 0 }, 0, 0x01 },                      // sub machine gun
     { 0x10, 4000, { 15, 15, 15 }, 0, { 11, 25 }, { 3, 3 }, 1, { 0 }, 0, 0x01 },               // flamethrower
     { 0x11, 0, { 900, 900, 900 }, 90, { 0 }, { 0 }, 0, { 0 }, 0, 0x01 },                       // rocket launcher
+    { 0x12, 0, { 8, 8, 8 }, 0, { 0 }, { 0 }, 1, { 0 }, 0, 0x01 },                              // gatling gun
 };
 // hit_keys: the frame list of the shot shape (table 0x8009ea60 + weapon * 0x18,
 // second word; pairs of box set and frames, 0xFF a pause or with 0xFF frames
@@ -4916,17 +7313,27 @@ enum { PLW_RELOAD = 16 };
 // The sub machine gun and the flamethrower fire as long as A is held (handler
 // 0x800442cc, phases 0x8009f148): their PLW has aim 12 / 15 / 18, fire 10 /
 // 13 / 16 (looped) and stop 11 / 14 / 17 for straight / up / down (tables
-// 0x80010d54 / 60 / 6c), the reload is move 19. The hit check runs every
-// tick; it registers once per lock time (damage table: SMG 1, flamethrower 5
-// ticks). Ammunition (FUN_80065594): the SMG takes a round on every third
+// 0x80010d54 / 60 / 6c), the reload is move 19. The SMG's hit
+// check runs every third tick, the flames hit by themselves (lock 5 ticks). Ammunition (FUN_80065594): the SMG takes a round on every third
 // keyframe, the flamethrower fuel every tick, but only every 8th call counts.
 enum { PLW_AUTO_RELOAD = 19 };
 static const uint8_t auto_fire[3] = { 10, 13, 16 }, auto_hold[3] = { 12, 15, 18 }, auto_stop[3] = { 11, 14, 17 };
-static int is_auto(int item) { return item == 0x0F || item == 0x10; }
+// The gatling gun (handler 0x8004539c, phase 2 0x800453d8) aims straight only:
+// its barrels start (move 10, ARMS sound 0x0B), it fires (11) as long as A is
+// held and they run down again (13, sound 0x0C); held at 12. It takes no rounds
+// (0x800cc2c8 bit 0x12, set at every new game: endless).
+enum { PLW_SPIN_UP = 10, PLW_SPIN_FIRE = 11, PLW_SPIN_DOWN = 13 };
+#define GATLING 0x12
+static int is_auto(int item) { return item == 0x0F || item == 0x10 || item == GATLING; }
+// The rewards of the ending (item 0x0F, 0x11 with 0xFF rounds): a round taken from it changes nothing
+static void take_round(InvSlot *slot)
+{
+    if (slot->count && slot->count != ENDLESS)
+        slot->count--;
+}
 #define SND_EMPTY 1               // ARMS sound 1: the click (FUN_80057364(0x1010001))
 #define HAND_BONE 11
 static int leon_weapon = -1;      // item whose model / sound bank are loaded
-static void *weapon_bank;         // ARMSnn (PS1 bank 1): the shot is sound 0
 static int magazine_ticks;        // ticks until the dropped magazine lands, 0 = none
 
 static const Weapon *weapon_in_hand(void)
@@ -4946,7 +7353,7 @@ static void apply_weapon_texture(int item)
 {
     char path[40];
     uint32_t size;
-    snprintf(path, sizeof(path), "nitro:/model/leon_w%02x_tex.bin", item);
+    snprintf(path, sizeof(path), "nitro:/model/%s_w%02x_tex.bin", player_model(), item);
     uint16_t *t = asset_load(path, &size);
     if (!t)
         return;
@@ -4973,10 +7380,11 @@ static void update_weapon_model(void)
         return;
     char path[40];
     Model m;
-    snprintf(path, sizeof(path), "nitro:/model/leon_w%02x.bin", item);
+    snprintf(path, sizeof(path), "nitro:/model/%s_w%02x.bin", player_model(), item);
     int tex_item = item;
     if (!model_load(&m, path)) {
-        if (!model_load(&m, "nitro:/model/leon_w00.bin"))
+        snprintf(path, sizeof(path), "nitro:/model/%s_w00.bin", player_model());
+        if (!model_load(&m, path))
             return;
         tex_item = 0;
     }
@@ -4984,6 +7392,7 @@ static void update_weapon_model(void)
     leon = m;
     build_hierarchy();
     apply_weapon_texture(tex_item);
+    leon_tex_item = tex_item;
     leon_weapon = item;
     magazine_ticks = 0;
     sound_bank_free(weapon_bank);
@@ -4991,6 +7400,52 @@ static void update_weapon_model(void)
     weapon_bank = item ? sound_bank_load(path) : NULL;
     if (player.set == &leon && player.anim >= leon.header->num_anims)
         player.anim = ANIM_IDLE;
+}
+
+// Everything that hangs on who is played: model, skin, voice. The textures follow with the next
+// room's (load_room), so this comes before it.
+static void player_files(void)
+{
+    static int voice_of = -1, skin_of = -1;
+    char path[40];
+    if (skin_of != player.type) {
+        asset_free(leon_skin);
+        leon_skin = NULL;
+        leon_weapon = leon_tex_item = -1;
+        update_weapon_model();
+        if (player.type == PLAYER_ADA || player.type == 10) {
+            uint32_t size = 0;
+            snprintf(path, sizeof(path), "nitro:/model/%s_skin.bin", player_model());
+            leon_skin = asset_load(path, &size);
+            if (leon_skin && !model_skin_ok(&leon, leon_skin, size)) {
+                asset_free(leon_skin);
+                leon_skin = NULL;
+            }
+        }
+        skin_of = player.type;
+        pose_anim = -1;
+    }
+    int voice = player.type == PLAYER_ADA || player.type == PLAYER_HUNK || player.type == PLAYER_TOFU ? player.type : 0;
+    if (voice_of != voice) {
+        sound_bank_free(voice_bank);
+        snprintf(path, sizeof(path), "nitro:/sound/core%02x.bin", voice);
+        voice_bank = sound_bank_load(path);
+        voice_of = voice;
+    }
+}
+
+static void player_change(void) // at a door, before the new room
+{
+    int16_t hp = (int16_t)player.hp;
+    int type = script_player_change(player.type, &hp, &player.poison);
+    if (type != player.type) {
+        inventory_repair(); // Leon's things may have been put aside in an older save
+        player.type = (uint8_t)type;
+        player.hp = hp;
+        player.poison_tick = 30;
+        player.aim_target = -1;
+    }
+    player_files();
 }
 
 // A point in the frame of one of Leon's bones, in the world: the pose as
@@ -5021,9 +7476,9 @@ static void leon_point(int bone, const int32_t local[3], int32_t out[3])
 // flash (CORE00 effect 1, 0x01000e00) and fire (effect 3 sub 2 with the next
 // palette, 0x030a0e00) at the muzzle, on key 3 smoke (0x03080900) and the
 // casing (0x02000700) at the ejection port
-// The gun effects at a quarter of the room effects' size (size 16 = 1024/4096):
-// the flash about 12 cm, the smoke a small puff instead of a cloud
-#define GUN_FX_SIZE 16
+// The gun effects at about a third of the PS1's size: at the original's they looked far too big
+// on the small screen (asked for after a test)
+#define GUN_FX_SIZE 20
 // the PS1 size byte (0x0e for the VP70) relative to GUN_FX_SIZE; capped at
 // the shotgun's largest flash (0x1d): the byte of 0x01025000 (0x50) may not
 // be a size at all
@@ -5060,9 +7515,19 @@ typedef struct {
     int16_t dir;              // casings: direction offset (RE2 units)
 } ShotFx;
 static const ShotFx shot_fx[] = {
-    // VP70 0x80040b94 (also the other handguns for now)
+    // VP70 0x80040b94
     { 0x02, 1, 3, 0x0A, 0x0E, 138, 615, 8, 0 }, { 0x02, 1, 1, 0x00, 0x0E, 138, 615, 8, 0 },
     { 0x02, 3, 3, 0x08, 0x0E, 350, 40, -15, 0 }, { 0x02, 3, 2, CASING_HANDGUN, 0, 350, 40, -15, 1300 },
+    // Browning 0x80040ca4
+    { 0x03, 1, 3, 0x0A, 0x0E, 138, 615, 8, 0 }, { 0x03, 1, 1, 0x00, 0x0E, 138, 615, 8, 0 },
+    { 0x03, 3, 3, 0x08, 0x0E, 160, 200, 60, 0 }, { 0x03, 3, 2, CASING_HANDGUN, 0, 160, 200, 60, 1300 },
+    // custom handgun 0x80040db4: for each shot of its burst
+    { 0x04, 1, 3, 0x0A, 0x0D, 120, 600, -138, 0 }, { 0x04, 1, 1, 0x00, 0x0D, 120, 600, -138, 0 },
+    { 0x04, 4, 3, 0x0A, 0x0D, 120, 600, -138, 0 }, { 0x04, 4, 1, 0x00, 0x0D, 120, 600, -138, 0 },
+    { 0x04, 7, 3, 0x0A, 0x0D, 120, 600, -138, 0 }, { 0x04, 7, 1, 0x00, 0x0D, 120, 600, -138, 0 },
+    { 0x04, 3, 3, 0x08, 0x09, 160, 200, 60, 0 }, { 0x04, 3, 2, CASING_HANDGUN, 0, 160, 200, 60, 1300 },
+    { 0x04, 6, 3, 0x08, 0x09, 160, 200, 60, 0 }, { 0x04, 6, 2, CASING_HANDGUN, 0, 160, 200, 60, 1300 },
+    { 0x04, 10, 3, 0x08, 0x09, 160, 200, 60, 0 }, { 0x04, 10, 2, CASING_HANDGUN, 0, 160, 200, 60, 1300 },
     // magnum 0x80040ee8
     { 0x05, 1, 3, 0x0A, 0x14, 110, 670, -10, 0 }, { 0x05, 1, 1, 0x00, 0x1D, 110, 670, -10, 0 },
     { 0x05, 4, 3, 0x08, 0x09, 330, 50, 0, 0 }, { 0x05, 4, 2, CASING_HANDGUN, 0, 330, 50, 0, 0x694 },
@@ -5092,34 +7557,47 @@ static const ShotFx shot_fx[] = {
 
 static void shot_effects(const Weapon *w)
 {
-    int item = w->item == 0x03 || w->item == 0x04 ? 0x02 : w->item; // handguns share the VP70's
     for (unsigned i = 0; i < sizeof(shot_fx) / sizeof(shot_fx[0]); i++) {
         const ShotFx *f = &shot_fx[i];
-        if (f->item != item || f->key != player.key)
+        if (f->item != w->item || f->key != player.key)
             continue;
         const int32_t local[3] = { f->x, f->y, f->z };
         int32_t p[3];
-        leon_point(HAND_BONE, local, p);
-        if (f->id == 2)
+        if (f->id == 2) {
+            leon_point(HAND_BONE, local, p);
             throw_casing(f->sub, f->dir, p);
-        else
-            roomfx_spawn(f->id, f->sub, p[0], p[1], p[2], GUN_FX(f->size), 0);
+        } else {
+            roomfx_spawn_owned(f->id, f->sub, 0x80 | HAND_BONE, 0, local, GUN_FX(f->size), 0);
+        }
     }
 }
 
+void game_enemy_effect(int id, int sub, int32_t x, int32_t y, int32_t z, int size, int dir_re2)
+{
+    roomfx_spawn(id, sub, x, y, z, size, dir_re2);
+}
+
+// an enemy's effect that enemy.c moves itself (the spiders' poison in flight)
+void game_enemy_effect_at(int handle, int id, int sub, int32_t x, int32_t y, int32_t z, int size, int dir_re2)
+{
+    roomfx_kill2(handle);
+    roomfx_spawn_handle(handle, id, sub, x, y, z, size, dir_re2);
+}
+
+void game_enemy_effect_move(int handle, int32_t x, int32_t y, int32_t z) { roomfx_set_pos(handle, x, y, z); }
+void game_enemy_effect_end(int handle) { roomfx_kill2(handle); }
+
 // The partner's shot (0x8005e228): the VP70's fire and flash at her muzzle
-// (0x030a0e00, 0x01000e00 at 138 / 615 / 8 from her hand). Her shot's sound
-// is not in that code (no FUN_80057364 call in the partner's routines); the DS
-// plays the VP70's shot, by distance like the enemies' sounds.
+// (0x030a0e00, 0x01000e00 at 138 / 615 / 8 from her hand). The PS1 plays no
+// shot sound for her at all (docs/enemy-others.md section 17); the DS plays
+// the VP70's shot, by distance like the enemies' sounds.
 void game_partner_shot(int32_t x, int32_t y, int32_t z)
 {
     roomfx_spawn(3, 0x0A, x, y, z, GUN_FX(0x0E), 0);
     roomfx_spawn(1, 0x00, x, y, z, GUN_FX(0x0E), 0);
     if (!partner_bank)
         partner_bank = sound_bank_load("nitro:/sound/arms02.bin");
-    float dx = (float)(x - player.x), dz = (float)(z - player.z);
-    int d = (int)sqrtf(dx * dx + dz * dz);
-    sound_play(partner_bank, 0, d >= 20000 ? 30 : 127 - d * 97 / 20000, 64);
+    sound_at(partner_bank, 0, 127, x, y, z);
 }
 
 // phase 4 (0x8004237c): plays move 16, sounds and loading on its keyframes;
@@ -5166,14 +7644,14 @@ static void reload_tick(void)
     const Weapon *w = weapon_in_hand();
     if (!w || reload_move(w) >= leon.header->num_anims) { // no move for it: at once
         if (w)
-            sound_play(weapon_bank, w->reload_sound[w->load_event], 127, 64);
+            leon_sound(weapon_bank, w->reload_sound[w->load_event], 127);
         inventory_reload();
         player.state = ST_AIM;
         return;
     }
     for (int k = 0; k < 3; k++)
         if (w->reload_key[k] && player.key == w->reload_key[k]) {
-            sound_play(weapon_bank, w->reload_sound[k], 127, 64);
+            leon_sound(weapon_bank, w->reload_sound[k], 127);
             if (k == 0 && drops_magazine(w->item))
                 drop_magazine();
             if (k == w->load_event)
@@ -5194,17 +7672,17 @@ static void reload_tick(void)
 // fire move its frame handler (0x80041f28) starts the flash (effect 1,
 // size 0x20) and smoke (effect 3 sub 2, 0x1a) 1100 along the barrel, a back
 // blast behind (300, -900) and the rocket: core effect 2 sub 5 (frames 18-22,
-// two sprites taking turns) along Leon's facing. Its flight is the effect's
-// own movement, not read: here it flies ROCKET_SPEED a tick in a straight
-// line until it touches an enemy (900 damage, the zombie table), a wall or
+// two sprites taking turns) along Leon's facing. It flies as fast as the
+// effect's own movement, ROCKET_SPEED a tick, in a straight line until it touches an enemy (900 damage, the zombie table), a wall or
 // ROCKET_RANGE, and bursts there - the shotgun's blast effects, large.
 #define ROCKET_FX 0xF0          // roomfx number of the flying rocket
-#define ROCKET_SPEED 450        // a guess
+#define ROCKET_SPEED 768        // CORE00.ESP effect 2 sub 5: -70, 768, 0 along the hand (FUN_8001d070)
 #define ROCKET_RANGE 24000
 static struct {
     uint8_t active;
     int16_t dir;
     int32_t x, y, z, dy, flown;
+    int16_t shown_speed;        // active 2: only to be seen (game_scene_rocket)
 } rocket;
 
 static void rocket_reset(void) { rocket.active = 0; }
@@ -5222,6 +7700,8 @@ static void rocket_launch(void)
 {
     static const int32_t mouth[3] = { 0, 1100, 0 };
     int32_t p[3];
+    if (enemy_rocket_fired(player.x, player.z, player.dir))
+        return; // the second tyrant: his end begins with the shot
     leon_point(HAND_BONE, mouth, p);
     if (rocket.active)
         rocket_blast(rocket.x, rocket.y, rocket.z);
@@ -5236,19 +7716,51 @@ static void rocket_launch(void)
     roomfx_spawn_handle(ROCKET_FX, 2, 5, p[0], p[1], p[2], GUN_FX(0x10), player.dir / 8);
 }
 
+// The rocket of the second tyrant's end (0x8010346c): 1 it leaves Leon's hand toward dir (effect 2
+// sub 5), 2 the same close by (the room's effect 0x27), 0 it is gone
+void game_scene_rocket(int step, int16_t dir)
+{
+    roomfx_kill2(ROCKET_FX);
+    rocket.active = 0;
+    if (!step)
+        return;
+    static const int32_t hand[3] = { 600, 0, 400 };
+    int32_t p[3];
+    leon_point(HAND_BONE, hand, p);
+    rocket.active = 2;
+    rocket.dir = dir;
+    rocket.x = p[0];
+    rocket.y = p[1];
+    rocket.z = p[2];
+    rocket.shown_speed = step == 2 ? 300 : ROCKET_SPEED; // effect 0x27 sub 2: -30, 300, 0
+    roomfx_spawn_handle(ROCKET_FX, step == 2 ? 0x27 : 2, step == 2 ? 0x0A : 0x0D, p[0], p[1], p[2], 0x1000 / 64, dir / 8);
+    leon_sound(weapon_bank, 0, 127);
+}
+
+void game_scene_blast(void) // sounds 0x10a, 0x20f
+{
+    leon_sound(weapon_bank, 0x0A, 127);
+    leon_sound(room_bank, 0x0F, 127);
+}
+
 static void rocket_tick(void)
 {
+    if (rocket.active == 2) {
+        rocket.x += (rocket.shown_speed * cosLerp(rocket.dir)) >> 12;
+        rocket.z -= (rocket.shown_speed * sinLerp(rocket.dir)) >> 12;
+        roomfx_set_pos(ROCKET_FX, rocket.x, rocket.y, rocket.z);
+        return;
+    }
     if (!rocket.active)
         return;
     int32_t dx = (ROCKET_SPEED * cosLerp(rocket.dir)) >> 12, dz = -((ROCKET_SPEED * sinLerp(rocket.dir)) >> 12);
     int32_t nx = rocket.x + dx, ny = rocket.y + rocket.dy, nz = rocket.z + dz;
-    if (enemy_in_box(nx, ny, nz, 200, 200, 200)) {
-        const Weapon *w = NULL;
-        for (unsigned i = 0; i < sizeof(weapons) / sizeof(weapons[0]); i++)
-            if (weapons[i].item == 0x11)
-                w = &weapons[i];
-        if (w) // the hit from just before it, straight on
-            enemy_hit(rocket.x - 2 * dx, player.y, rocket.z - 2 * dz, rocket.dir, 3 * ROCKET_SPEED, 0x11, w->damage, 0);
+    // 0x8001f0c4: whoever is in its box, all of them; else the first one at the floor below it
+    static const int16_t box[3] = { -800, 1600, 800 };
+    int inside;
+    const int32_t at[3] = { nx, ny, nz }, low[3] = { nx, game_effect_floor(nx, ny, nz, &inside), nz };
+    if (enemy_hit_box(at, rocket.dir, box, 0x11, HIT_ALL | HIT_HEIGHT, 0) >= 0 ||
+        enemy_hit_box(low, rocket.dir, box, 0x11, HIT_HEIGHT, 0) >= 0) {
         rocket_blast(nx, ny, nz);
         return;
     }
@@ -5272,10 +7784,18 @@ static void fire(void)
         return;
     if (w->item != 0x01 && slot->count == 0)
         return;
+    if (w->item == GATLING || slot->count == ENDLESS)
+        flag_set(1, 8, 1); // a special weapon was used (FUN_8006541c): 50 points less in the end
     player.state = ST_FIRE;
     player.set = &leon;
     player.key = 0;
-    player.shot = 1;
+    player.shot = w->item != GATLING; // its barrels only start to turn
+    if (w->item == GATLING) {
+        player.anim = PLW_FIRST + PLW_SPIN_UP;
+        player.auto_stop = 0;
+        leon_sound(weapon_bank, 0x0B, 127);
+        return;
+    }
     if (is_auto(w->item)) { // continuous: auto_fire_tick does the rest
         player.anim = PLW_FIRST + auto_fire[player.aim_posture];
         player.auto_stop = 0;
@@ -5283,10 +7803,10 @@ static void fire(void)
         return;
     }
     if (w->item != 0x01)
-        slot->count--;
+        take_round(slot);
     player.anim = PLW_FIRST + plw_fire[player.aim_posture];
-    sound_play(weapon_bank, 0, 127, 64);
-    if (w->item != 0x11) // the rocket hits when it gets there (rocket_tick)
+    leon_sound(weapon_bank, 0, 127);
+    if (w->item != 0x11 && w->item != 0x01) // the rocket hits when it gets there (rocket_tick), the knife by knife_tick
         enemy_hit(player.x, player.y, player.z, player.dir, w->range, w->item, w->damage, player.aim_posture);
 }
 
@@ -5317,7 +7837,7 @@ static void auto_fire_tick(const Weapon *w)
         player.anim = PLW_FIRST + auto_fire[player.aim_posture];
         player.key = 0;
         if (w->item == 0x10)
-            sound_play(weapon_bank, 0x0D, 127, 64);
+            leon_sound(weapon_bank, 0x0D, 127);
     } else {
         player.key = (player.key + 1) % a->count;
     }
@@ -5326,21 +7846,20 @@ static void auto_fire_tick(const Weapon *w)
     if (w->item == 0x10 || k % 3 == 0) {
         if (++player.ammo_tick >= 8) {
             player.ammo_tick = 0;
-            slot->count--;
+            take_round(slot);
         }
     }
     player.shot = 1;
-    // the hit check, once per lock time
-    if (w->item == 0x0F || k % 5 == 0)
+    // the hit check: every third frame (0x8009ea14: 00 01 ff 02 fe ff); the flames hit by themselves (game_flame_hits)
+    if (w->item == 0x0F && k % 3 == 0)
         enemy_hit(player.x, player.y, player.z, player.dir, w->range, w->item, w->damage, player.aim_posture);
     int32_t p[3];
     if (w->item == 0x0F) {
         if (k % 3 == 1) { // a shot: flash and fire at the muzzle
             const int32_t muzzle[3] = { 70, 1000, -60 };
-            leon_point(HAND_BONE, muzzle, p);
-            roomfx_spawn(1, 0x01, p[0], p[1], p[2], GUN_FX(0x10), 0);
-            roomfx_spawn(3, 0x0C, p[0], p[1], p[2], GUN_FX(0x10), 0);
-            sound_play(weapon_bank, 0, 127, 64);
+            roomfx_spawn_owned(1, 0x01, 0x80 | HAND_BONE, 0, muzzle, GUN_FX(0x10), 0);
+            roomfx_spawn_owned(3, 0x0C, 0x80 | HAND_BONE, 0, muzzle, GUN_FX(0x10), 0);
+            leon_sound(weapon_bank, 0, 127);
         }
         if (k % 6 == 1) { // a casing
             const int32_t port[3] = { 170, 280, 80 };
@@ -5350,14 +7869,103 @@ static void auto_fire_tick(const Weapon *w)
     } else {
         if (k % 3 == 1) { // the flame
             const int32_t nozzle[3] = { 150, 1200, 0 };
-            leon_point(HAND_BONE, nozzle, p);
-            roomfx_spawn(3, 0x1D, p[0], p[1], p[2], GUN_FX(0x12), player.dir / 8);
+            roomfx_spawn_owned(3, 0x1D, 0x80 | HAND_BONE, 0, nozzle, GUN_FX(0x12), player.dir / 8); // along the barrel
         }
         if (k == 1)
-            sound_play(weapon_bank, 0, 127, 64);
+            leon_sound(weapon_bank, 0, 127);
         if (k == 11)
-            sound_play(weapon_bank, 0x0B, 127, 64);
+            leon_sound(weapon_bank, 0x0B, 127);
     }
+}
+
+// One tick of the gatling gun (phase 2, 0x800453d8; its frame handler 0x80041fe8)
+static void gatling_tick(const Weapon *w)
+{
+    const int up = PLW_FIRST + PLW_SPIN_UP, loop = PLW_FIRST + PLW_SPIN_FIRE, down = PLW_FIRST + PLW_SPIN_DOWN;
+    if (player.anim == down && player.fire_held)
+        player.auto_stop = 0;   // A again: the move plays to its end, then it fires
+    if (player.anim != loop) {
+        if (player.key + 1 < leon.anims[player.anim].count) {
+            player.key++;
+        } else if (player.anim == up || !player.auto_stop) {
+            player.anim = loop;
+            player.key = -1;
+        } else {
+            player.state = ST_AIM;
+            player.anim = PLW_FIRST + auto_hold[0];
+            player.key = 0;
+        }
+        if (player.anim != loop)
+            return;
+    }
+    if (!player.fire_held && player.key >= 0) {
+        player.anim = down;
+        player.key = 0;
+        player.auto_stop = 1;
+        leon_sound(weapon_bank, 0x0C, 127);
+        return;
+    }
+    player.key = (player.key + 1) % leon.anims[loop].count;
+    player.shot = 1;
+    // the hit check: two frames of three (0x8009ea70: 00 02 ff 01), with its lock time of two ticks one hit
+    if (player.key % 3 == 0)
+        enemy_hit(player.x, player.y, player.z, player.dir, w->range, w->item, w->damage, 0);
+    if (player.key % 3 == 1) {
+        const int32_t muzzle[3] = { -200, 1230, 0 };
+        roomfx_spawn_owned(1, 0x00, 0x80 | HAND_BONE, 0, muzzle, GUN_FX(0x10), 0);
+        roomfx_spawn_owned(3, 0x0C, 0x80 | HAND_BONE, 0, muzzle, GUN_FX(0x0A), 0);
+        leon_sound(weapon_bank, 0, 127);
+    }
+    if (player.key % 6 == 1) {
+        const int32_t smoke[3] = { -200, 400, 0 }, port[3] = { -200, 130, 20 };
+        int32_t p[3];
+        roomfx_spawn_owned(3, 0x0C, 0x80 | HAND_BONE, 0, smoke, GUN_FX(0x12), 0);
+        leon_point(HAND_BONE, port, p);
+        throw_casing(CASING_HANDGUN, 0xA00 + rand() % 10 * 0x14, p);
+    }
+}
+
+// The custom handgun (handler 0x80044ff0, phase 2 0x8004502c) fires a burst: with A held another
+// round on keyframes 3 and 6 of its move, otherwise the move goes on from keyframe 10. (Flag 4:0x7e
+// would keep it to single shots; a new game clears it and nothing on disc 1 sets it.)
+#define CUSTOM_HANDGUN 0x04
+static void burst_tick(const Weapon *w)
+{
+    InvSlot *slot = &inventory[inventory_equipped];
+    if (player.key != 3 && player.key != 6)
+        return;
+    if (!player.fire_held || slot->count == 0 || (player.key == 3 && flag_get(4, 0x7E))) {
+        player.key = 10;
+        return;
+    }
+    take_round(slot);
+    player.shot = 1;
+    leon_sound(weapon_bank, 0, 127);
+    enemy_hit(player.x, player.y, player.z, player.dir, w->range, w->item, w->damage, player.aim_posture);
+}
+
+// The knife (FUN_8003f7d4): on keys 7-11 of the slash whoever is in a small box at the hand, 200
+// lower than it; the weapon's sound 6 when it cuts
+static void knife_tick(void)
+{
+    static const int32_t none[3];
+    static const int16_t box[3] = { -200, 1000, 500 };
+    int32_t p[3];
+    if (player.key < 7 || player.key > 11)
+        return;
+    leon_point(HAND_BONE, none, p);
+    p[1] += 200;
+    if (enemy_hit_box(p, player.dir, box, 0x01, HIT_HEIGHT | (player.aim_posture == AIM_DOWN ? HIT_LEVEL : 0),
+                      player.aim_posture) >= 0)
+        leon_sound(weapon_bank, 6, 127);
+}
+
+// One of the flamethrower's flames (0x80022b0c), every tick: whoever is in a box behind its point
+int game_flame_hits(int32_t x, int32_t y, int32_t z, int dir_re2)
+{
+    static const int16_t box[3] = { -1400, 1600, 800 };
+    const int32_t at[3] = { x, y, z };
+    return enemy_hit_box(at, (int16_t)(dir_re2 * 8 & 32767), box, 0x10, HIT_HEIGHT, player.aim_posture) >= 0;
 }
 
 // aiming / firing per DS frame; returns 1 while the weapon is up
@@ -5367,6 +7975,8 @@ static int update_aim(uint32_t held, uint32_t down)
     if (player.state == ST_RELOAD)
         return 1; // the reload plays to its end (phase 4 checks no buttons)
     if (!w || (!(held & KEY_R) && !(player.state == ST_FIRE && player.key <= w->lower_key))) {
+        if (player.state == ST_FIRE && w && w->item == GATLING)
+            leon_sound(weapon_bank, 0x0C, 127);
         if (player.state == ST_AIM || player.state == ST_FIRE)
             player.state = ST_IDLE;
         return 0;
@@ -5377,15 +7987,30 @@ static int update_aim(uint32_t held, uint32_t down)
         player.set = &leon;
         player.anim = PLW_FIRST + PLW_RAISE;
         player.key = 0;
-        player.aim_target = enemy_aim_target(player.x, player.y, player.z, w->range ? w->range * 3 : 0,
-                                             &player.aim_x, &player.aim_z);
+        // the control TYPE A does not turn to anybody (0x800cc2c8 bit 0x1f)
+        player.aim_target = settings.aim == AIM_MANUAL ? -1
+            : enemy_aim_target(player.x, player.y, player.z, w->range ? w->range * 3 : 0, &player.aim_x, &player.aim_z);
+        player.aim_change = 0;
     }
-    player.aim_posture = (held & KEY_UP) ? 1 : (held & KEY_DOWN) ? 2 : 0;
-    if (player.aim_target >= 0 && !player.aim_raised) {
+    // the gatling gun and the rocket launcher only straight on (0x80040210; they have no other moves)
+    player.aim_posture = w->item == GATLING || w->item == 0x11 ? 0 : (held & KEY_UP) ? 1 : (held & KEY_DOWN) ? 2 : 0;
+    // TYPE C: L turns to another target, 0xd8 a tick for at most 12 ticks (FUN_800424d0)
+    if (settings.aim == AIM_AUTO && (down & KEY_L) && player.state == ST_AIM && player.aim_raised && !player.aim_change) {
+        player.aim_target = enemy_aim_change(player.aim_target, player.x, player.y, player.z, player.dir,
+                                             &player.aim_x, &player.aim_z);
+        if (player.aim_target >= 0)
+            player.aim_change = 12 * DS_HZ / GAME_HZ;
+    }
+    int changing = player.aim_change > 0;
+    if (changing)
+        player.aim_change--;
+    if (player.aim_target >= 0 && (!player.aim_raised || changing)) {
         int want = (int)(atan2f((float)-(player.aim_z - player.z), (float)(player.aim_x - player.x)) *
                          32768.0f / (2.0f * 3.14159265f)) & 32767;
         int diff = ((want - (player.dir & 32767) + 16384) & 32767) - 16384, step = TURN_PER_FRAME(0xD8);
         player.dir += diff > step ? step : diff < -step ? -step : diff;
+        if (diff > -0x10 * 8 && diff < 0x10 * 8)
+            player.aim_change = 0;
     } else {
         int turn = TURN_PER_FRAME(player.state == ST_FIRE ? (is_auto(w->item) ? 0x20 : 8) : 64);
         if (held & KEY_RIGHT)
@@ -5398,7 +8023,7 @@ static int update_aim(uint32_t held, uint32_t down)
         player.anim = PLW_FIRST + (is_auto(w->item) ? auto_hold : plw_hold)[player.aim_posture], player.key = 0;
     // phase 1 (0x80040128): a loaded weapon fires; an empty one reloads on a
     // new press if there is ammunition, else it clicks
-    if ((held & KEY_A) && (held & KEY_R) && player.state == ST_AIM && player.aim_raised) {
+    if ((held & KEY_A) && (held & KEY_R) && player.state == ST_AIM && player.aim_raised && !changing) {
         if (w->item == 0x01 || inventory[inventory_equipped].count > 0)
             fire();
         else if (!(down & KEY_A))
@@ -5406,7 +8031,7 @@ static int update_aim(uint32_t held, uint32_t down)
         else if (inventory_spare_ammo())
             start_reload();
         else
-            sound_play(weapon_bank, SND_EMPTY, 127, 64);
+            leon_sound(weapon_bank, SND_EMPTY, 127);
     }
     return 1;
 }
@@ -5415,8 +8040,10 @@ static void update_player_frame(uint32_t held, uint32_t down)
 {
     if (player.state >= ST_CLIMB)
         return; // special move or the room script in progress: no control
-    if (flag_get(2, 7))
-        held = down = 0; // a cutscene runs (the scripts set flag 2:7 around them)
+    if (flag_get(2, 7) || die.step != DIE_OFF)
+        held = down = 0; // a cutscene runs (the scripts set flag 2:7 around them), or the partner's death
+    if (scene_pose)
+        held = KEY_R;
     update_weapon_model();
     if (update_aim(held, down))
         return;
@@ -5515,7 +8142,7 @@ static void special_move_tick(void)
             player.y = player.ground;
             player.state = ST_LAND;
             set_special_anim(RBJ_LAND);
-            sound_play(room_bank, floor_sound() + 1, 100, 64); // landing step
+            leon_sound(room_bank, floor_sound() + 1, 100); // landing step
         }
         check_camera_switch();
         break;
@@ -5620,14 +8247,26 @@ static void try_special_move(uint32_t pressed)
     }
 }
 
+// To-fu loses crumbs: effect 0x01262000 at a random point of his block
+static void tofu_crumb(void)
+{
+    if (player.type != PLAYER_TOFU)
+        return;
+    int32_t at[3] = { 256 - 2 * (rand() & 0xFF), -744 - 2 * (rand() & 0xFF), 256 - 2 * (rand() & 0xFF) }, p[3];
+    leon_point(0, at, p);
+    roomfx_spawn(1, 0x26, p[0], p[1], p[2], 0x2000 / 64, (player.dir / 8 + 2304 - 2 * (rand() & 0xFF)) & 0xFFF);
+}
+
 static void update_player_tick(void)
 {
     PlayerState st = player.state;
     if (magazine_ticks && !--magazine_ticks)
-        sound_play(weapon_bank, SND_MAGAZINE, 127, 64);
+        leon_sound(weapon_bank, SND_MAGAZINE, 127);
     if (st == ST_DEAD && player.set == &leon) { // killed outside a grab: falls
         if (player.key + 1 < leon.anims[player.anim].count)
             player.key++;
+        else if (player.pool < 60)
+            player.pool++;
         return;
     }
     if (st >= ST_GRABBED)
@@ -5649,7 +8288,10 @@ static void update_player_tick(void)
         return;
     }
     if (st == ST_FIRE && weapon_in_hand() && is_auto(weapon_in_hand()->item)) {
-        auto_fire_tick(weapon_in_hand());
+        if (weapon_in_hand()->item == GATLING)
+            gatling_tick(weapon_in_hand());
+        else
+            auto_fire_tick(weapon_in_hand());
         return;
     }
     if (st == ST_AIM || st == ST_FIRE) {
@@ -5657,6 +8299,12 @@ static void update_player_tick(void)
         if (player.key + 1 < wa->count) {
             player.key++;
             const Weapon *w = st == ST_FIRE ? weapon_in_hand() : NULL;
+            if (w && w->item == 0x01 && !(player.key & 7)) // 0x8003fc34
+                tofu_crumb();
+            if (w && w->item == CUSTOM_HANDGUN)
+                burst_tick(w);
+            if (w && w->item == 0x01)
+                knife_tick();
             if (w && w->item != 0x01) {
                 if (player.key < 8 && (w->hit_keys >> player.key & 1)) // the shot shape's later checks
                     enemy_hit(player.x, player.y, player.z, player.dir, w->range, w->item, w->damage,
@@ -5666,7 +8314,7 @@ static void update_player_tick(void)
                     rocket_launch();
                 // EDD flag 0x100000 on the fire move: the pump
                 if (w->pump_key[player.aim_posture] && player.key == w->pump_key[player.aim_posture])
-                    sound_play(weapon_bank, w->pump_sound, 127, 64);
+                    leon_sound(weapon_bank, w->pump_sound, 127);
             }
         }
         else if (st == ST_AIM)
@@ -5682,15 +8330,21 @@ static void update_player_tick(void)
     else
         player.key = (player.key + 1) % a->count;
 
+    if (st == ST_RUN && (player.key & 7) == 7) // 0x8003a210
+        tofu_crumb();
+
     // footsteps: keyframes flagged 0x4000 (0x2000 = other foot, only picks the
     // PS1 voice); the sound depends on the floor (FUN_8005797c)
     uint16_t entry = leon.anim_pool[a->first + player.key];
     if (st != ST_IDLE && (entry & ANIM_FLAG_STEP)) {
-        sound_play(room_bank, floor_sound() + (st == ST_RUN ? 1 : 0), 100, 64);
+        if (player.type == PLAYER_TOFU) // whatever the floor, from his own voices (0x8005797c)
+            leon_sound(voice_bank, 11 + (st == ST_RUN ? 1 : 0), 100);
+        else
+            leon_sound(room_bank, floor_sound() + (st == ST_RUN ? 1 : 0), 100);
         // a splash where the water is above his feet (pl_move_01_walk 0x80039cf0:
         // the room's effect 0x1a at each foot, the surface less than 300 above it)
         if (player.water && player.water < player.y + 300)
-            roomfx_spawn(0x1A, 0, player.x, player.water, player.z, 6, player.dir / 8);
+            roomfx_spawn(0x1A, 0, player.x, player.water, player.z, (0x60C + (rand() & 0xFF) * 4) / 64, player.dir / 8);
     }
 
     if (st != ST_IDLE && st != ST_TURN) {
@@ -5710,8 +8364,33 @@ static void update_player_tick(void)
 }
 
 // ---------------------------------------------------------------- main
+// What a game broken off leaves behind (RESET, his death, the ending): questions still open, moves
+// half done. The room's own goes in load_room and enter_room, the game's in new_game_state / load_game.
+static void play_reset(void)
+{
+    key_used = key_asking = 0;
+    pickup = drawer_asking = crouch_for = NULL;
+    crouch_phase = 0;
+    drawer_cam = -1;
+    door_noted.type = 0;
+    near_aot = NULL;
+    message_text = NULL;
+    pending_keys = script_pressed = 0;
+    game_tick_acc = 0;
+    magazine_ticks = 0;
+    slow_motion = 0;
+    killer.type = 0;
+    map_was_shown = 0;
+    tofu_poison = 0;
+    player.shot = player.water = player.zone = player.status = 0;
+    player.fire_held = player.auto_stop = player.ammo_tick = 0;
+    player.down = player.hurt_ticks = player.push_step = 0;
+    memset(&player.fling, 0, sizeof(player.fling));
+}
+
 int main(void)
 {
+    lcdMainOnBottom(); // the game below, where the menus can be touched; the map above
     videoSetMode(MODE_5_3D);
     // Default slots only: libnds derives the texture slot from the bank
     // number (A = slot 0, D = slot 3) when it uploads. 512 KB of textures:
@@ -5730,13 +8409,19 @@ int main(void)
     if (!nitro_init()) {
         consoleDemoInit();
         iprintf("\x1b[1;1HERROR:\nNitroFS init failed (step %d,\nboot %d)\n\n"
-                "With DLDI (melonDS) copy\nre2ds.nds to the SD card root\n(step 4: the copy there is\nanother build).\n",
+                "Copy this re2ds.nds to the\nSD card (with DLDI in melonDS:\nto its SD folder). Step 4:\nthe re2ds.nds there is\nanother build.\n",
                 nitro_step, g_envBootParam->boot_src);
         while (1)
             swiWaitForVBlank();
     }
+#if defined(SCRIPT_WARN) || defined(DEBUG_HEAP)
+    consoleDebugInit(DebugDevice_NOCASH);
+#endif
     save_init(); // re2ds.sav on the SD card; without one the game just cannot save
-    sound_init();
+    settings_read();
+    sound_init(); // before options_apply: a sound command without the driver waits forever
+    options_apply();
+    asset_low = spare_memory;
 
     bg_id = bgInit(3, BgType_Bmp8, BgSize_B8_256x256, 0, 0);
     bgSetPriority(bg_id, 1);
@@ -5754,7 +8439,7 @@ int main(void)
     glClearDepth(GL_MAX_DEPTH);
     glViewport(0, 0, 255, 191);
 
-    if (!model_load(&leon, "nitro:/model/leon.bin"))
+    if (!model_load(&leon, "nitro:/model/leon.bin")) // until the first weapon's
         fatal("model/leon.bin missing");
     build_hierarchy();
     upload_leon_textures();
@@ -5766,7 +8451,9 @@ int main(void)
     enemy_shadow_init();
     menu_init();
     subs_init();
-    voice_bank = sound_bank_load("nitro:/sound/core00.bin");
+    debugtop_init();
+    map_buffers(); // for good, so before the first room's files
+    roomfx_init();
     enemy_pairs = asset_load("nitro:/sound/enem_pairs.bin", NULL);
     // as the PS1 boots: the title movie (PL0/ZMOVIE/TITLEL.STR: the CAPCOM
     // logo, game scenes, the G eye, the announcer's "Resident Evil 2"), then
@@ -5794,30 +8481,47 @@ int main(void)
             open_files();
             down = 0;
         }
-        // Y during play: the lower screen shows the map or the status screen
-        if (!menu_has_focus() && !menu_message_open() && (down & KEY_Y)) {
-            menu_lower_toggle();
-            game_menu_sound(4);
-        }
+        // no status screen over the death sequence or a terminal, which have the picture to themselves
+        uint32_t menu_keys = down;
+        if (!menu_has_focus() && !menu_message_open() &&
+            (die.step != DIE_OFF || player.state == ST_DEAD || term.active))
+            menu_keys &= ~(uint32_t)KEY_START;
         {
             int had_message = menu_message_open();
-            paused = menu_frame(down, player.hp) || had_message;
+            paused = menu_frame(menu_keys, player.hp) || had_message;
             if (!menu_message_open())
                 message_text = NULL;
             if (paused)
                 down = 0;
         }
-        static int map_was_shown;
-        int map_shown = menu_lower_map();
-        if (menu_lower_dirty())
+        // SELECT during play: the options (0x80025058), not while the script holds him
+        if (!paused && !menu_has_focus() && (down & KEY_SELECT) && !flag_get(1, 0x19) && !flag_get(2, 7) &&
+            die.step == DIE_OFF && player.state != ST_DEAD && !term.active && !pickup && !drawer_asking) {
+            game_menu_sound(5);
+            if (options_run(choice_frame))
+                reset_game();
             map_was_shown = 0;
-        if (map_shown)
-            map_live(!map_was_shown);
-        map_was_shown = map_shown;
+            continue;
+        }
+        if (menu_upper_dirty())
+            map_was_shown = 0;
+        map_live(!map_was_shown);
+        map_was_shown = 1;
         menu_subtitle(voice_key() ? subs_at(voice_key(), voice_ms()) : NULL);
         if (!paused)
             pending_item_frame();
-        if (!paused) {
+        if (slow_motion)
+            slow_motion ^= 1;
+        static uint32_t slow_keys; // pressed in the frame left out: they count in the next one
+        if (paused) {
+            slow_keys = 0;
+        } else if (slow_motion & 1) {
+            slow_keys = down;
+        } else {
+            down |= slow_keys;
+            slow_keys = 0;
+        }
+        if (!paused && !(slow_motion & 1)) {
             pending_keys |= down;
             if (!term.active)
                 update_player_frame(keysHeld(), down);
@@ -5825,6 +8529,8 @@ int main(void)
                 pickup_step();
             if (drawer_asking && !menu_message_open())
                 drawer_step();
+            if ((key_used || key_asking) && !menu_message_open())
+                key_step();
             game_tick_acc += GAME_HZ;
             if (term.active && term.done && (down & (KEY_A | KEY_B | KEY_TOUCH)))
                 term.key = 1;
@@ -5850,11 +8556,16 @@ int main(void)
                                ? NOISE_WALK : 0),
                     .pressed = (pending_keys & (KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_A |
                                                 KEY_B | KEY_X | KEY_Y | KEY_L | KEY_R)) != 0,
-                    .can_grab = player.state < ST_CLIMB,
+                    .can_grab = player.state < ST_CLIMB && !player.lock,
+                    .held = player.state == ST_GRABBED,
+                    .hurt = player.state == ST_HURT,
+                    .swatted = player.state == ST_HURT && player.down == DOWN_SWAT,
+                    .aiming = player.state == ST_AIM || player.state == ST_FIRE || player.state == ST_RELOAD,
                     .dead = player.state == ST_DEAD,
                     .hp = player.hp,
                 };
                 enemy_tick(&target);
+                tremble_tick();
                 update_pose();
                 update_neck();
                 die_tick();
@@ -5864,14 +8575,15 @@ int main(void)
                 script_aot_frame_reset();
                 player.water = 0;
                 if (player.state < ST_HURT && player.state != ST_AIM && player.state != ST_FIRE && player.state != ST_RELOAD &&
-                    player.state != ST_PICKUP && !flag_get(2, 7))
-                    check_aots(pending_keys);
+                    player.state != ST_PICKUP)
+                    check_aots(flag_get(2, 7) ? 0 : pending_keys, flag_get(2, 7));
+                enemies_aots();
                 objects_aots();
-                if (!near_aot && !message_text)
+                if (!near_aot && !message_text && !door_noted.type)
                     try_special_move(pending_keys);
                 script_pressed = pending_keys;
                 pending_keys = 0;
-                script_tick();
+                scripts_and_doors();
                 script_fade_tick();
                 map_mark_room();
                 if (flag_get(0, 0x0A)) {
@@ -5881,7 +8593,10 @@ int main(void)
             }
         }
         render_frame();
+        debugtop_work_done(cur_stage << 8 | cur_room, gx_vertices_last, gx_polygons_last);
         swiWaitForVBlank();
+        pan_show();
+        debugtop_frame();
         music_frame();
         voice_frame();
         music_duck(voice_playing());

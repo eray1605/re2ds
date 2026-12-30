@@ -1,4 +1,4 @@
-// re2ds - the messages on the upper screen, in the PS1's own font
+// re2ds - the messages on the game's (lower) screen, in the PS1's own font
 // (menu/font.bin, tools/font2ds.py): white with a shadow along the bottom
 // of the picture, item names (\x01 ... \x01) and the chosen answer in green.
 #pragma once

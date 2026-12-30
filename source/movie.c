@@ -22,6 +22,7 @@
 
 #include "menu.h"
 #include "movie.h"
+#include "music.h"
 #include "sound.h"
 #include "subs.h"
 
@@ -103,7 +104,7 @@ int movie_play(const char *name)
     REG_DISPCNT &= ~DISPLAY_SPR_ACTIVE;
     clear_screen();
     setBrightness(1, 0);
-    // the lower screen stays dark, or shows the subtitles if there are some
+    // the upper screen stays dark, or shows the subtitles if there are some
     int subs = subs_have(name);
     if (subs)
         menu_subtitle_blank(1);
@@ -135,7 +136,8 @@ int movie_play(const char *name)
         if (channel < 0) {
             // the effects' channel 15 (sound.c): soundPlaySample could take a music channel
             channel = sound_channel(1);
-            soundPreparePcm((unsigned)channel | SOUND_START, 127 << 4, 64, soundTimerFromHz(h.rate), SoundMode_Repeat,
+            soundPreparePcm((unsigned)channel | SOUND_START, (unsigned)(127 * music_volume() / 100) << 4,
+                            64, soundTimerFromHz(h.rate), SoundMode_Repeat,
                             bps == 1 ? SoundFmt_Pcm8 : SoundFmt_Pcm16, ring, 0, RING * bps / 4);
             clock_start();
         }

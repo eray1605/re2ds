@@ -17,7 +17,9 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
   script does that).
 - Work object (`work_set type, index`): 1 = Leon, 3 = enemy slot, 4 = room object (model of
   `obj_model_set`). Members (`FUN_8005202c`): see [enemy-zombie.md](enemy-zombie.md); for
-  objects 0x0B–0x0D = position, 0x0F = facing.
+  objects 0x0B–0x0D = position, 0x0F = facing. A facing a script sets keeps all 16 bits until Leon
+  turns by himself (`script_dir`, `main.c`): 704's function 6 adds 150 a tick while it is ≤ `0x1000`,
+  cut to 12 bits it never ended.
 - `speed_set` (`0x2f`): index, s16 → `thread+0x158 + 2 * index`. 0–2 position speed, 3–5
   rotation speed, 6–11 their accelerations. `add_speed` (`0x30`) adds 0–2 to the work
   object's position (`+0x38..0x40`) and 3–5 to its rotation (`+0x74..0x78`); `add_aspeed`
@@ -25,9 +27,9 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
 - `flr_set` (`0x38`, 3 bytes): floor sound area n on (1) / off (else), bit `0x80` of its floor
   field.
 - `0x7c`/`0x7d`/`0x7e`/`0x7f` (6 bytes): change the colours / positions of a camera's lights
-  (room data `+0x2c`, 0x28 bytes per camera). The DS engine has no room lighting and skips
-  them.
-- `cut_chg` (`0x29`) also stops automatic camera cuts (`0x800c77d4 |= 0x100`) until
+  (room data `+0x2c`, 0x28 bytes per camera). **DS:** `light_place`, `light_range`,
+  `light_colour` (script.c) write the record of `game_light_record`.
+- `cut_chg` (`0x29`) also stops automatic camera cuts (flag 1:`0x17`, `0x800c77d4 |= 0x100`) until
   `cut_auto 1`. `message_on` does not block on the PS1; the PAL dialogue messages of room 101
   are empty (voice only).
   The same holds for all spoken lines (Marvin in 202, Ada, ...): empty or only page codes
@@ -35,21 +37,32 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
   re2ds makes its own: `tools/subs2ds.py` runs whisper.cpp over the converted voice clips and
   movie audio (`subs/subs.txt`: `@clip`, then `start_ms end_ms text` lines); `source/subs.c`
   looks the line up by the clip's file name and the time into it, `menu_subtitle` draws it
-  at the bottom of the lower screen (palette entries 240 white / 255 black, which the status
-  palette has and the map's sets). During movies the lower screen is black with the lines.
+  at the bottom of the upper screen (palette entries 240 white / 255 black, which the map's
+  palette sets). During movies the upper screen is black with the lines.
 - System flag 0:`0x19` (`0x800c77b4` bit `0x40`) is set once at boot (`FUN_8002a8b8`) and kept
   by the new-game reset (`FUN_8002b9f8`, which clears bits `0x26` only). About 30 rooms choose
   their items and enemies by it; with it Leon A has three more green herbs (103, 20B, 20F), a
   first aid spray (20D) and five more boxes of handgun bullets. `main.c` (`system_flags`) sets
   it for a new game and when loading. NORMAL / EASY (flag 0:`0x1a`) only changes enemy HP, see
   [enemy-others.md](enemy-others.md) section 10.
+- **Door locks** (`0x8004dcbc`; data byte 15 = `0x80` | lock, byte 16 the key; bits `0x800cc630`).
+  Not while Leon stands on an object (`0x800c79d8`). Key `0xFE`: unlocks from this side, room
+  sound `0x26`, system message 10 "You unlocked it."; `0xFF`: sound `0x16`, 11 "It's locked from
+  inside."; an item: with it sound `0x25`, 5 "You have used the <item>.", without sound `0x16`
+  and message item - 76 (12 plain, 13-16 the suits of `0x59`-`0x5c`, 19 Power Room, 21 card key,
+  22 Master Key; table `0x800977f0`, texts from `0x80097454`). The door only opens at the next
+  press. After the message `0x8004dec0` takes one off the key's number (it comes with as many as it
+  has doors) and with none left asks 9 "This key is useless now. Discard?"; on NO it stays with 1.
+  The bits are flags 0x1f:n (n = lock & `0x3F`): scripts set them (10E, 115, 200, 304) and ask for them
+  (109, 200, 211, 606), `lock_opened` / `lock_set`.
+  **Ported** (`use_door`, `locked_text`, `key_step`). Not: 8 "I can't leave Sherry alone" (Claire).
 - Item AOTs (handler `0x8004e02c`, type 2): data byte 7 bit 0 lets Leon crouch for it first
   (player routine 6); then the status screen opens as "item found" (`0x800cd750` = 2) with
   the item's picture and the system message "Will you take the\n`0xF9 1` name `0xF9 0`?"
   (`0xF8` the name, colour 1; at `0x80098bf0`) with YES / NO; YES takes it, or "You can't
   carry any\nmore items." (`0x80098c14`). **DS port:** the question in the message box with
   the picture (`pickup_step` in `main.c` reads the answer, flag 11:`0x1F`); the name in green
-  (menu.c control code `\x01`); no crouching yet.
+  (menu.c control code `\x01`); data byte 7 bit 0 makes Leon crouch first (`crouch_for`).
 - **Using items** (observed, November 2026). AOT type 6 (`SCE_FLAG_CHG`, handler `0x8004e168`)
   sets flag `data[0]`:`data[2]` = `data[4]`. The AOT loop (`0x8004d9c0`) runs every frame: with
   SAT `0x40` and Leon in the area it writes the AOT's number to variable 1, else with SAT
@@ -83,7 +96,8 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
     `0x80`), `data[1]` the item AOT inside (at 0, 0), `data[2]` the camera of the desk. Locked:
     the Small Key (`0x1f`, `FUN_80064ba8(31)`; Claire's lockpick in slot 10) or "locked"; open:
     room sound `0x28`, the camera, the item's question. Rooms 10E, 113 (H. Gun Parts), 115,
-    201. **DS:** the locks in flag array 63, the key used up.
+    201. 10E and 115 may open theirs by script (0x1f:`0x12`, `0x1b`). **DS:** the locks in flag
+    array 63 (or 0x1f), the key used up.
   - 14 terminal: program 1 is the "RODEM" fingerprint registry (`0x800384dc`, 13 steps at
     `0x800cbe31`): the title, "Enter your user name." and a 10 × 3 letter board
     (`FUN_80036b24` / `FUN_80036e00`); "GUEST" (`0x80010ac0`) → "Register your fingerprint.",
@@ -97,9 +111,22 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
   → `0x06`, shotgun + `0x22` → `0x08`), `0x0b` mixes herbs.
 - **Leon's own item** (observed): when the status screen opens it puts the lighter (`0x2F`)
   into inventory slot 10 (`0x800cc660`, after the 8 + 2 others) while flag 3:`0xa2` is set
-  (`0x80063fd8`). On disc 1 only room 611 sets that flag (in a scene); where it is set for the
-  start was not found. **DS port:** set at a new game and when loading (`system_flags`); the
-  status screen shows it in a box beside the condition (`SEL_SPECIAL` in `menu.c`).
+  (`0x80063fd8`). Leon has it there from the start (below), so the flag only gives it back; on
+  disc 1 room 611 alone sets it (in a scene) and no script asks for it. **DS port:** the slot is
+  that flag, set at a new game and when loading (`system_flags`); the status screen shows it in a
+  box beside the condition (`SEL_SPECIAL` in `menu.c`).
+- **Leon's things for a new game** (`FUN_80063868`, table `0x800a12b4`, 11 entries of item, count,
+  attribute; Claire's follow): the Hand Gun with 18 rounds in slot 0 and in hand, the knife in
+  slot 1, the lighter in slot 10; the item box empty. EASY (flag 1:5, `0x4000000`; the title sets
+  it from system bit `0x20`, room 103 asks for it) adds 120 handgun bullets in slot 3 and three
+  First Aid Sprays in the box's slots 1-3, and in scenario A the file "Hint files for the rookie
+  mode" (`0x7F`). Its pages come with the story (`FUN_80065a40`; last page 2, then 3 with flag
+  4:`0x0f`, 5 9:`0x40`, 6 9:`0x3c`, 8 9:`0x4f`, 9 9:`0x5a`, 11 9:`0x69`, 12 34:`0x2b`, 14
+  3:`0x24`, the last that holds). **DS port:** `new_game_state`, `rookie_pages`.
+- **Endless weapons:** a count of `0xFF` (items `0x0F`, `0x11`) or the item's bit in `0x800cc2c8`
+  (`0x12`, the gatling gun, in every game) is never used up (`FUN_80065594`) and shows as the
+  infinity sign (`FUN_8006e4d8`); firing one sets flag 1:8, 50 points less (`FUN_8006541c`).
+  Items with 100 at most show a `%`. **DS port:** `ENDLESS`, `take_round`, `count_text`.
 - `sce_item_get` (`0x76`, 3 bytes: item, count; `0x80054498`): someone hands Leon an item –
   Marvin's Blue Card Key in room 202. Into the inventory, else (DS) the item box.
   `sce_item_lost` (`0x62`, 2 bytes: item; `0x800542c4`): clears the slot holding the item
@@ -113,11 +140,25 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
   counting variable into `pos_set` (Leon's height) and `sce_scr_move` every frame. 42 rooms
   use it (112: 53 times, 500: 59). The room data lies in RAM and is loaded again on the next
   visit, on the PS1 as on the DS.
-- `sce_scr_move` (`0x6d`, 4 bytes: s16 at +2; `0x80054998`): sets `0x800cc090`, a vertical
-  pan between two background buffers (`FUN_8002ada8`): screen rows `0..s` show the last `s`
-  rows of the current camera's picture, the rest the top of the other buffer
-  (`0x80198000`). Rooms 200 (cut 11, `s` 100 → 205) and 216 use it. The DS engine skips it
-  (the camera's picture stays still); which picture the other buffer holds is open.
+- `sce_scr_move` (`0x6d`, 4 bytes: s16 at +2; `0x80054998`): sets `s` = `0x800cc090`, a vertical
+  pan over two pictures (`FUN_8002ada8`). The shown camera's picture lies at `0x80198000`
+  (`FUN_8002b240` unpacks it there and stores a copy); the second one is part of the room, RDT
+  offset 15 (+0x44), 320 x 240 raw BGR555 without a header, and continues the first upwards
+  without a seam. Screen rows `0..s` show the last `s` rows of the room's picture, the rest the
+  top of the camera's: 0 = the camera's alone, 240 = the room's alone, a growing `s` tilts the
+  view up. (Bit 0 of `0x800cc092` would swap the two; nothing writes it.) The models are not
+  moved with it: the scripts lower Leon or the partner themselves. `s` is only ever written by
+  this opcode; both scenes set it back to 0 after the next cut.
+  - 200, camera 11: 100 -> 205, one row a tick, from the hall's floor up to its ceiling while
+    Leon's back sinks out of the picture. 216, camera 8 (event 9): 0 -> 220, from the door up to
+    the ENTRANCE sign. Room 115 has such a picture too (the STARS office's ceiling), but its
+    script never pans.
+  - DS: `tools/bg2ds.py` scales and quantises the two as one 256 x 384 picture, so they share a
+    palette; `bg/<room>_camNN.bin` then has the magic `BG_MAGIC_UP` and `_up.bin` holds the upper
+    half. `pan` in main.c keeps it in RAM (48 KB, only while that camera is shown) and
+    `pan_show` copies the window in the vblank that shows the tick's 3D frame. Such a camera is
+    not shown inside `show_camera_view` but with the next frame, because the script sets `s`
+    only after `cut_chg`.
 - Room 200 (main hall), first entry (flag 4:6 clear, arrival camera 0): event 11 shows
   camera 11 with the pan and lowers Leon from y −1800 (the entrance landing) while the
   music starts; flag 4:6 is set either way. After Marvin (flag 4:7): event 5, Leon turns to
@@ -125,6 +166,11 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
 
 ### Camera zones, random numbers, object compares (observed, October 2026)
 
+- `cut_replace` (`0x4b`, `0x80050ec8`: a, b) writes into the room's camera zone table: every a
+  becomes b and every b a, on top of what was changed before; `cut_be_set` then looks for the new
+  numbers. Room 119 puts it back with the numbers turned round, 10B lets 12 stand for 2 and later
+  14 for 12. **DS:** `cam_map` (script.c) keeps the numbers so changed; until December 2026 it only
+  noted a -> b, wrong at the second change.
 - **Camera zones** (RVD, 20 bytes): byte 0 switches the record on, 1 the floor (`0xFF` any),
   2 / 3 cam0 / cam1, then the quad. The cut check (`FUN_8002ba94`) walks the records after
   the shown camera's first one while their cam0 is that camera and takes one only if byte 0
@@ -153,22 +199,112 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
   `FLAGS_MASKS`; the masks are drawn before the models so a full polygon RAM drops models
   rather than masks.
 - **Threads** (observed): at room entry `FUN_8004fb28` runs the init script's function 0 in
-  thread 0 and starts the main script's function 0 in thread 1; `evt_exec ff` takes a free
-  thread from 2 on. Every frame the main loop (`FUN_8004fbdc`) starts the main script's
+  thread 0, starts the main script's function 0 in thread 1 and lets all threads run once
+  (`0x8004fc5c`); `evt_exec ff` takes a free thread from 2 on. Every frame the main loop (`FUN_8004fbdc`) starts the main script's
   **function 1 afresh in thread 0** before the threads run: the rooms' checks that go on all
   the time. Room 101's stops the fight music (`sce_bgm_control 01 05`, a fade) once flag 5:5
   and the four zombies' kill flags 6:3e-41 are set - the DS never ran it.
+- **Order of a frame and of a room change** (observed, December 2026). Main loop `0x80025058`: a noted
+  door (state 1), the camera zones (`0x8002ba94`, not while 1:`0x17` holds the camera), scripts
+  (`0x8004fbdc`), enemies, player (`0x80039114`), objects (`0x80033b10`), AOTs (`0x8004eddc`), death,
+  drawing. A door only notes itself (`0x8004dcbc`: state 1, `0x800c77d8 |= 0xff000000`, the rest of the
+  frame stands still) and changes the room at the top of the next frame (`0x800260a4`). There: Leon's
+  place, camera and variable `0x1b`; the room start `0x80046660`: scripts (init, then all threads
+  once), sounds, every enemy's routine once and the motion `sce_em_set` gave it (`0x80046e3c`); then
+  one look at the camera zones even if the camera is held (`0x8002ba94(1)`), and the fade in, about 5
+  frames in which nothing moves (`0x800c77d8 |= 0xef000000`, `0x80025484`). So what main function 0
+  does - enemies, objects, effects, boxes in nearly every room, a camera in 101, 109, 11C, 200, 204,
+  208, 20C, 21B, 30B, 40E, 501, 703 - is in the first picture. No room opens a door, shows a message or
+  plays a voice or a movie in that pass (every room, 1500 random flag states each, on the host).
+  Function 1 (103's zombies) starts after the fade. **DS:** `enter_room`, `change_room`,
+  `scripts_and_doors` (main.c), `run_threads` (script.c), `enemy_room_start`. The door's program plays
+  after the loading, so 603's sound of that pass comes before it (PS1: while the door plays).
+- `cut_old` (`0x2a`, `0x80050db4`) shows the camera before the last cut **of a script** (`0x800d0811`,
+  set in `0x80050e1c` only) and lets go of a held camera (1:`0x17`). **DS:** `script_cut`; it kept the
+  camera held: no automatic cuts after a scene in 10C, 112, 204, 206, 300, 306, 605, 616 and 617.
+- `cut_replace` never changes the shown camera (107 and 109 cut by themselves after it), and the
+  camera a door names is taken as it is: 502 from 508, 20C from 20E.
 - **Variable `0x1d`** is a random number: the script runner (`FUN_8004fb28`) draws a new one
   every frame before the threads (`FUN_8004f338`: `s = (s + ((s & 0x7fffffff) >> 15) &
   0xffff) + (s & 0x7fff8000) * 2`, the low 16 bits), and `sce_rnd` (op `0x28`) once more.
   It stayed 0 here: room 204's dripping blood (`if cmp 00 1d 01 48 71`: over `0x7148`, then
   sound `0x11` and effect 6/5 where the drop lands) and other random sounds never came.
+- **Members** (`member_set` `0x80051f7c`, table `0x80010f00`) and what the scripts do with them:
+  0 / 1 the halves of the flags `obj+0`: `0x2` other bodies do not touch it (`0x80032914`), `0x4`
+  they do not push it (`0x80032930`), `0x8` walls do not stop it (`0x8003323c`), `0x400` no shadow
+  (`0x80025e00`); upper half `0x8` **not drawn** (`0x8002679c`, objects `0x80033fd8`: 11C, 209, 20B,
+  60B, 617 hide Leon in close-ups, 500 Ada in camera 1, 103 and 110 the zombies behind the shutter,
+  109, 111, 112, 11C, 509, 617 room objects), `0x20` two objects with it pass through each other
+  (`0x80034e00`, 112). 5 `obj+7`: 109 lets its crows listen for a shot (`0x801105b4`). 6 the type:
+  202 makes Marvin (`0x4a`) a zombie `0x1e` with 2 = 0 (routine 0, `0x80100674`). `0x11` the floor:
+  always set along with y. `0x27` / `0x28` (`+0x118`) the last place free of walls, set with a jump.
+  `0x1d` (`+0x146`) the speed 10B's licker falls at. `0x1f` (`+0x14e`) the pose blend's counter. `0x2a` (`+0x21a`) a zombie's lost arms. `0x2b`
+  (`+0x1d3`) the hit lock: `0x80` = the zombies of 112 cannot touch Leon. **Ported** (`CHAR_*` in
+  enemy.h, `OBJ_HI_*`, `zombie_start`) but `0x11`, `0x1f`, `0x27` and `0x28`, which the DS does not need.
 - `member_cmp` compares Leon's and room objects' members too (position, facing): room 206's
   painting falls `while member_cmp 00 0c 03 a0 f6`; taken as always true the event never
   ended and the automatic cuts stayed off.
-- `sce_espr3d_on` (op `0x54`): id, sub, object it follows, u16 parameter, s16 x y z, s16
-  vector, s16 direction (`FUN_8001bc10`); without an object the DS starts it like
-  `sce_espr_on`.
+- **Who, where from:** variables `0x18` / `0x19` are the stage (0-based) and room, `0x1b` where
+  he came from (stage 1-based << 8 | room, door code `0x800260a4`), `0x1c` the camera before;
+  both are −1 in a new game (`0x8002b9f8`). 32 rooms ask for `0x1b`: the partner's place in stages
+  4 and 5, arrival scenes. The door sets position, facing, floor and camera (variable `0x1a`)
+  **before** the new room's scripts run (`0x800260fc`–`0x800261d8`), a loaded game has them from
+  the save, but `0x1b` as 255 (`0x80194114`); the room start `0x80046660` then loads the camera's picture (`0x80046a80`), starts
+  Leon's routine 0 (`0x80046ad4`) and only then the scripts (`0x80046adc`). **DS:** `enter_room`.
+  Variable `0x20` is who is played (0 Leon, `0x0e` Ada; the scripts write it before a door, his
+  init back, `0x80038ee4`), taken over as his type (`obj+8`) there.
+- **Another player** (`FUN_80046660`, at a door, before the new room's scripts; DS:
+  `script_player_change`, `player_change`). Only when variable `0x20` differs from the type:
+  - Types: 0 Leon, 2 with the side pack (214, flag 8:`0x3f`), 4 / 6 the same two with the bandage (410), 8 / 10 his clothes from room 208
+    (flags `0x1d`:5 / `0x1d`:`0x0f` put them in place of any even type below 12; `0x1d`:6 is type 9
+    for the odd ones, Claire's), `0x0e` Ada (303 → 305–307, 403 → 404–410), `0x0f` Sherry.
+  - Things (`FUN_8006448c`): Ada gets the table at `0x800a139c` - pistol (item 3) with 13, 45 rounds,
+    a spray, and the film (`0x57`) in the slot of the lighter; Leon's are put aside under flag 4:`0x7f`
+    and come back with him. So do his health and poison (`0x800cc2ba`, `0x800cc2af`); she starts at 200.
+    In the save game since version 8 (`player_type`, `stash`).
+  - Files: model PLD table `0x8009c350`, weapon sets PL00Wnn for all of Leon's (PL08W02 for 8 and
+    10), PL0EW00 / W03 for Ada; voice CORE0E (table `0x800a0118`), same sound numbers as CORE00;
+    portrait `0x2c` further right (`FUN_8006ed4c`). PL04 / PL06 are PL00 / PL02 with another picture.
+  - Skin: mesh 0 of Ada (as player and as `0x41` / `0x43`) and of type 10 bends over several parts.
+    Tables in the executable `0x80092d80`, `0x80092e14`, `0x80092ea8`, `0x80092f70`, `0x80092ff0`
+    (`FUN_800189bc`; a later table wins) and `0x80093254` (`FUN_80018d6c`). DS: `model_skin`, 13 / 7
+    matrices in the matrix stack from slot 16 on.
+  - Enemies come from CDEMD2.EMS while she is played (table `0x800947a4`): other moves to hold her for
+    `0x10`, `0x12`, `0x13`, `0x1f`, `0x20`, `0x26`, `0x29`, all else the same bytes (`emXX_a.bin`).
+  - Hunk (`0x0c`) and To-fu (`0x0d`): section 8, "The extra modes". Not ported: Claire and Sherry
+    (types 1, 3 …, `0x0f`); their models are not converted.
+- **Slots** (`0x800cc638`, 4 bytes each: item, count, half; their number `0x800cc2a8`): 8, and 10 once
+  flag 8:`0x3f` is set (room 214, 60F). The status screen sets the 10 each time it opens
+  (`0x80063fc4`) without asking who is played; `FUN_8006448c` sets 8 for Ada and brings Leon's back.
+  DS: `inventory_slots()` asks the flag alone. In the save game since version 9 (`more`,
+  `stash.more`; the first eight stay where they were, older saves load).
+  - Large weapons (`0x0e`–`0x13`, `0x80064a80`) take two slots; byte 2 is 1 / 2 for the left / right
+    half, 3 in the item box (one slot there). A new one (`0x80064fb8`) goes into slots 0 and 1, the
+    others move up by two (`0x80064d90`), so the large ones are always in front in pairs. DS: no byte
+    for it, `inventory_half` counts from the order; the left half is the weapon's slot. The right
+    half's icon is item + `0x56` in ITEMALL.PIX.
+  - Taking (`0x8006d380`): items `0x14`–`0x1f` (ammunition, ribbons, small keys) go onto the first
+    stack that takes all of them, else into the first free slot (`0x80064b44`; with 1: how many are
+    free). The most in a slot: `0x800a1dec`, 8 bytes per item (most, ?, kind of number: 4 none,
+    combinations, their address). DS `item_max`: magazines, 250 a stack, 100 fuel / M.G. / S. Shot,
+    240 bolts.
+  - After an item is gone the slots after it move up, the weapon in hand with them (`0x80064bf0`).
+  - The item box's exchange (`0x8006b884`, DS `inventory_exchange`): the same ammunition fills up the
+    slot (a full stack: the counts change places); from an empty slot onto a stack that has room;
+    small for small and large for large in place; large for small needs one more free slot; what
+    went into the box is no longer in hand. DS more: two small slots, or two of the box, change places.
+  - Combining (`0x80066824`, tables behind `0x800a1df0`: with, operation, result, picture): the result
+    is in the slot chosen first. 4 parts (full magazine) and herbs, 5 / 6 ammunition, 7 / 8 the
+    grenade launcher's other rounds, 9 / 10 chemicals (the last four not ported: Claire's).
+  - Older saves have a large weapon in one slot and gaps: `inventory_tidy` at the load, and when Leon
+    gets his things back; what finds no room goes to the item box.
+- **Members** (`0x8005202c` set, `0x800522cc` get), Leon's as anybody's: 0–1 `obj+0` / `+2`, 2–5
+  routines 0–3, 6 type, 7 `obj+0x10e` (Leon: the weapon in hand & `0xfff`), 8 / 9 `obj+0xa` / `0xb`,
+  `0x0b`–`0x0d` position, `0x0e`–`0x10` rotation, `0x11` floor, `0x17`–`0x1a` `obj+0x1d4`–`0x1da` (free
+  for the scripts), `0x27` / `0x28` `obj+0x118` / `0x11a`. DS: `game_player_member`; one not
+  modelled still counts as a match in `member_cmp`.
+- `sce_espr3d_on` (op `0x54`): as `sce_espr_on` (section 5), but three s16 angles before the
+  s16 direction (`FUN_8001bc10`).
 - **More opcodes** (observed, November 2026; handler table `0x8009f560`):
   - `sce_key_ck` / `sce_trg_ck` (`0x4f` / `0x50`): wanted result, u16 action bits held
     (`0x800c5f4c`) / newly pressed (`0x800c5f50`).
@@ -180,6 +316,9 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
   - `sce_shake_on` (`0x5c`, `0x80053e44`): s8 x, s8 y - the picture's offset for all 240
     lines; the scripts give one every frame (the train, the lifts: 40D, 500, 601, 604, 703,
     704). **DS:** the bitmap layer's reference point and a shift after the 3D projection.
+  - flags 1:`0x1c` / 1:`0x1d` (`0x800c77d4` & 8 / 4, `FUN_80029ec4`): the picture trembles by 16
+    fixed offsets (`0x80095f80` / `0x80095fa0`) while one is set: rooms 505, 509, 603 and `0x33`
+    landing. DS: `tremble_tick`.
   - `weapon_chg` (`0x5a`): the weapon in hand, 0 none. `0x81`: compares the rounds in it
     (compare op, value). `0x88`: item, count taken off it (gone at 0).
   - `sce_espr_on2` / `sce_espr3d_on2` (`0x64` / `0x75`): as `sce_espr_on` / `_3d_on` with a
@@ -196,9 +335,14 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
     to the foot, the body shifted back by its slide), 0x100 the root motion counted from the
     mode's first keyframe (`0x8001581c`). **Ported** into `Plc.flags`; 1 / 2 (rooms 114, 301) and
     0x100 (room 30B) are ported too (section 2: root motion, foot planted). `parts_set` (`0x6e`, `0x80051d4c`): pad,
-    part, field, u16 value into the work object's part (172 bytes each, `obj+0x198`): field 0
-    / 1 the words at +0 / +2, 2 at +112, 3 the byte at +114, 4-6 its place at +104 / 106 / 108
-    (112 and 60D).
+    part, field, u16 value into the work object's part (172 bytes each, `obj+0x198`), by the jump
+    table `0x80010ee0`: field 0 its colour red | green << 8 (+`0x70`), 1 blue (+`0x72`; `0x80` =
+    as it is, its light is multiplied by it), 2 / 3 the halves of its flags (+0, +2; bit 0 =
+    drawn), 4-6 its turn (+`0x68`..). Fields 3-6 are used nowhere. 106 and 112 let zombies come
+    out of the dark (0 to `0x80` in 32 / 16 ticks), 201 takes the licker outside the window away,
+    702 shows Ada as a shadow (`0x20`), 101 takes Kendo's part 11 off once flag 8:`0x0f` is set; 60D sets Leon's to
+    `0x80` (nothing), 30B shows his part 15 again (the weapon, always there on the DS). **Ported**
+    for enemies and the partner (`enemy_part_set`, `game_light_part`: the material scaled).
   - `plc_neck`: ported (`docs/player-control.md`, the neck).
   - The lights (`0x6a` `light_pos_set`, `0x6b` `light_kido_set`, `0x7c` `light_color_set`,
     `0x7d`–`0x7f` the same for a given camera; handlers `0x800546b4`–`0x8005492c`) write
@@ -222,21 +366,45 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
     604's scene turns it down and back to 100. **Ported** (`music_scale`).
   - `scd_op_89` (`0x80054b90`, room 410): the partner's HP (+342, +354) and `0x800cc780` to
     200; `st_map_hint` (`0x84`, `0x80054ea4`): opens the status screen on the map
-    (`0x800cd750` = 4) with a hint (301, 304, 30B, 603); `scd_op_1c` does nothing. Not
-    ported: the partner's HP is not modelled, the DS's lower screen shows the map anyway.
-  - No effect on the DS: `sce_scr_move` (`0x6d`, `0x80054998`: a background scroll offset into
-    `0x800cc290`; disc 1 only gives 0), `rbj_reset` (`0x6c`, `0x80046bbc`: compacts the RBJ
+    (`0x800cd750` = 4) with a hint (301, 304, 30B, 603); `scd_op_1c` does nothing.
+    `scd_op_89` is ported (`game_partner_hp`, enemy-others.md section 17); `st_map_hint` is not:
+    the DS's upper screen shows the map anyway.
+  - **Flag 1:`0x1b`, the bars of the scenes** (observed, December 2026; 128 `set` to 1 and 118 to
+    0 in 65 rooms, also the alligator and the second tyrant). `0x8002b8c8`: a level (`0x800d77e5`)
+    goes 16 a frame up to 240 while the flag is set, else down to 0, and is the colour of two
+    tiles 320 x 24 (rows 0–23 and 216–239, `0x80096030`) that are subtracted from the picture.
+    The status screen does not open while it is set (`0x800259dc`) or while 2:7 holds the
+    controls (`0x80025950`); `aot_on` and areas of type 12 open it all the same.
+    **Ported:** `bars_draw` (two black polygons with that alpha), `menu_frame`.
+    Some scenes end in a door with the flag still set (601, 607): the room start `0x80046660`
+    clears 1:`0x0c`–`0x1f`, the door (`0x80025274`) all of group 2 (`script_room_enter`). Every
+    other scene clears it itself; 11C ends the game.
+  - Areas without the action button are looked at while 2:7 is set as well (`0x8004eddc`). The
+    DS does so for doors only: the lift of 601 (function 2) walks Leon into one.
+  - No effect on the DS: `rbj_reset` (`0x6c`, `0x80046bbc`: compacts the RBJ
     memory of characters gone; the DS loads each set apart).
-  - `sce_parts_bomb` (`0x7a`, `0x80054c58`): pad, part, RGB, s16 x 5 - bits 0x4a into the work
-    object's part (+0), its colour (+112), the burst's numbers (+152 .. +164).
-    `sce_parts_down` (`0x7b`, `0x80054d10`): part, s16 x 3, u8, s16 x 3 - bits 0x1062, the
-    fall's numbers (+56 .. +66, +121). Room 101: Kendo's shotgun takes the zombie's arm (part
-    12 bursts, 13 drops); 500: Ada's shot takes a part 7. **Ported** roughly
-    (`enemy_part_bomb` / `enemy_part_down`): the burst part is left out with blood, the dropped
-    one and the parts below it fall in their pose to the floor; the flight numbers are unused.
-  - Still skipped: the lines (`0x77`–`0x79`,
-    `0x8002a268` / `0x8002a0ec` / `0x8002a234`: a screen line moved sideways by a DR_MOVE, the
-    picture wobbling in 507 and 601), `mizu_div_set` (`0x5d`, water).
+  - `sce_parts_bomb` (`0x7a`, `0x80054c58`): pad, part, RGB, s16 direction, speed, its gain a
+    tick, speed down, its gain; bits `0x4a` into the work object's part. `0x800281e4` moves it for
+    29 ticks, `0x8002c86c` draws each polygon away from the part along its first corner's normal
+    (4 units times the table `0x800960ac`: 30 at first, 465 at the end), in the colour, neither lit
+    nor culled. `sce_parts_down` (`0x7b`, `0x80054d10`): part, s16 direction, speed, speed down, u8
+    its gain, s16 x 3 the facing it has turned to after 16 ticks; bits `0x1062`. `0x80027f10`
+    moves it with the parts below it: at the floor all speeds go to a quarter, blood (effect 0);
+    the second time it is gone; walls turn it back. Room 101: Kendo's shotgun takes the zombie's
+    arm (part 12 bursts, 13 drops); 500: Ada's shot takes a part 7. **Ported** (`enemy_part_bomb`,
+    `burst_list`; `enemy_part_down`, `piece_spin`), but for the walls.
+  - The lines (`0x77` layer, u16 depth: begin; `0x78` row, s16 x, s16 y; `0x79`: end;
+    `0x8002a268` / `0x8002a0ec` / `0x8002a234`): a row of the finished picture copied over itself
+    x pixels to the left. 507 (event 7) and 601 (event 14) run a band of 9 / 11 rows, 1–5 / 1–2
+    pixels, down their monitor pictures, 2 / 3 rows a frame. **DS:** `game_line` (main.c): BG0
+    and BG3 scrolled row by row in the HBlank interrupt, which stops by itself 6 frames after
+    the last rows. Not by a repeating DMA: `glCallList` waits for all four channels.
+  - **Loops and sleep:** no loop yields by itself (`ewhile` `0x800503a4`, `edwhile` `0x8005045c`
+    and `next` return 1 = go on); every one in the rooms has its own `evt_next` or `sleep`.
+    `sleep n` yields n times (`0x8004ffbc`), `wsleep` not at all. Until December 2026 the DS
+    yielded once more at each `ewhile`, `edwhile` and `sleep`: such loops ran at half speed.
+  - `mizu_div_set` (`0x5d`) only makes room for the pieces the
+    PS1 cuts the water into (section 4); the DS needs none.
   - `sce_espr_task` (`0x82`, `0x80052cac`): kind, index - ends the effects that owner has
     (`0x80052db4`: 0 the world, 1 Leon, 2 the partner, 3 an enemy, 4 an object, as
     `sce_espr_on`'s bytes 4 / 5); kind 6 ends all (`0x8001ca68`). **Ported**
@@ -245,8 +413,9 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
     `0x800c77b9`.., `0x800c77d4 | 0x10000` on. Characters are drawn again from the camera
     mirrored at the plane (`0x8002dc2c`: axis 0 mirrors z, 1 x, 2 y) when the line from the
     camera to the reflection crosses the plane between low and high (`0x8002dee4`; camera
-    and character on one side). **Ported** for Leon (`draw_player_mirrored`: he is drawn
-    reflected at the plane, the other faces culled; the enemies have no reflection).
+    and character on one side), as long as they stand in the view area (`0x80026790`). **Ported**
+    (`game_mirror_begin`, `draw_player_mirrored`, `draw_mirrored`: drawn reflected at the plane,
+    the other faces culled).
 - **Room lights** (RDT section 9 "LIT", `tools/lit2ds.py` -> `room/<rdt>_lit.bin`): 40 bytes
   per camera - u8 gain, u8 type per light (3), RGB per light at +4, ambient RGB at +13, s16
   place per light at +16, u16 range per light at +34. Every character is lit with the shown
@@ -259,9 +428,17 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
   is black in every room on disc 1. **DS:** the hardware lights 0-2 per character
   (`game_light_character`), the ambient as the emission, the vertex normals in the models'
   display lists (`tools/model2ds.py`, NORMAL before each VTX_16; room objects and doors
-  have none and keep the plain vertex colour). The DS cannot brighten past the texture (the
-  PS1 can, to twice): strong lights (gain 2, colours over 128) top out. Not compared with
-  the PS1 side by side yet.
+  have none and keep the plain vertex colour). A light brighter than a hardware light can be
+  (gain 2 and a colour over 128, near it) gives the rest to light 3 from the same direction.
+  The DS cannot brighten past the texture (the PS1 can, to twice). Counted from the tables for
+  characters everywhere in every camera's view area (every 400 units, 1028 cameras, 200 normals):
+  a light over a hardware light's most at 0.8 % of the places, some spot of the body over the texture's
+  brightness at 5.9 %; the light lost over the whole body is more than 1 % at 29 cameras,
+  more than 5 % at three: 11C camera 11 (29 %), 206 camera 11 (9 %), 213 camera 8 (5 %, 14 %
+  without light 3). Next come 500 and 60D (2-4 %). Not worth more: the highlight mode adds a grey
+  from one table for the whole screen instead of multiplying, and brighter textures with
+  dimmer lights would need second palettes and cut the bright texels everywhere. Not compared
+  with the PS1 side by side yet.
 - **Model keyframes** (`tools/model2ds.py`): every keyframe carries one turn per bone of the
   model's first EMR set; a later set's EMR may have more or fewer parts - its frames are now
   cut or padded. Before, 26 models (dogs, crows, lickers, the alligator, Mr X, the G forms,
@@ -338,7 +515,11 @@ byte a yes / no question; the answer is bit `0x1F` of flag array 11 (`0x800de0c4
 the same bit the typewriter's question uses (`FUN_8004e2ac`).
 
 **aot_on** (`scd_op_47`) calls the AOT's type handler (`0x8009f490`) as if the player had used
-it: rooms hand out puzzle rewards (item AOTs) and change rooms (door AOTs) this way. Type 14
+it: rooms hand out puzzle rewards (item AOTs) and change rooms (door AOTs) this way. A door is
+only noted there (`0x8004de70`: `0x800c77d8 |= 0xff000000`): the thread goes on (it returns 1) and
+the room changes at the end of the frame, so the flags set behind the `aot_on` still count (410
+function 6, 504 function 8, 505 function 27). Entering a room ends whatever Leon was doing
+(`0x80046ad8`). DS: `game_aot_on`, `script_door_open`, `place_player` (main.c). Type 14
 (`0x8004edb0`) starts a computer program (`0x80036a90`, `0x800c77b8` = `data[2] << 4 | data[0]`):
 `& 3` picks it – 0 the hall's door lock service (`0x80037c6c`: "Hall side doors LOCKED", the
 Blue Card Key, item `0x35`, sets flag 4:`0x46`), 1 the fingerprint check (`0x800384dc`) – and
@@ -383,6 +564,22 @@ too. `vab2ds.py` mixes the layers into one sample, each at its tone volume (vol 
 saturated as the SPU's 16-bit mix (the VP70's shot: 2 × 90 / 127, about 3 dB louder than one
 tone at full); the reverb is not made. The weapon banks are kept at 16 bits (`--16bit`),
 which keeps the shots' fading boom that 8 bits turned to noise after 0.2 s.
+
+**Banks** (the first byte of `FUN_80057364`'s u32 and of `se_on`): 0 the last door's (its sound 1:
+the door falling shut), 1 the weapon's (`ARMSnn`), 2 the room's, 3 the enemies' (`ENEMSE`), 4
+`CORE00` (0-3 Leon's voice, from 4 on the menu's clicks). The low byte: 0 = heard the same
+everywhere, 1 = at a place, 2 = at a place, never dulled by walls. `se_on` (`0x36`, `0x800527a4`, 12
+bytes): bank, sound, that byte, the place's kind (0 none, 1 Leon, 2 the partner, 3 enemy n, 4
+object n), n, s16 x, y, z added to it.
+
+**Volume and side** (`FUN_800581c8`, each frame a sound starts in): from the shown **camera**, not
+from Leon. The side turned to the sound plays at 127, the other by the angle between the view and
+the sound (table `0x800a0010`: 127 ahead, 18 beside); both lose by the distance (table
+`0x800a0090`, 250 a step: 16 at 2000, 35 at 6750, 70 from 31750 on); a room box with a flag of
+`0x8400` between the camera and 1500 above the place leaves 65 %. The weapon bank's program 0 gets
+10 more. **DS**: `sound_at` (main.c), the tables as formulas (within 2 of the original's values);
+two volumes become one and a pan. Not ported: the 10 more, a tone's own volume. Leon's steps, voice
+and weapons, the enemies, the partner's shots and `se_on` go through it.
 
 ## 4. Room objects (items lying around, gates)
 
@@ -437,6 +634,10 @@ Every frame `FUN_80033b10` (not with flag 2:4):
   an event starts (DS: once on entry; every tick it filled the script threads). Room 10C: `aot_set 03 05 44 …` starts function 4 while something stands
   on the plate, which asks `member_cmp 00 09 00 03 00` of statue 1, takes flag `0x80` off it
   (`member_copy 10 00`, `calc … 7f ff`, `member_set2 00 10`) and sets it in place.
+- For the **enemies** (SAT bit 1, `0x8004ee74`) the last matching AOT's number stays in member 9
+  until another one matches; mostly AOTs of type 3, which do nothing else. The scripts of rooms
+  100–104, 11D and 21A compare it. Leon's own member 9 is set the same way. DS: `enemies_aots`
+  and `check_aots` in `main.c`.
 - Members of an object (`work_set 04 n`; table `0x80010f00`): 0 flags, 6 type, 9 the AOT,
   `0x0a` attribute, `0x0b`–`0x0d` position, `0x0e`–`0x10` rotation, `0x11` floor, `0x1b` the
   push counter, `0x20`–`0x25` the box.
@@ -450,10 +651,43 @@ in a scene (113, 115, 301, 304, 30B, 60C, 611, 702 …). `super_reset` (`0x49`,
 `0x80051c2c`: pad, s16 turn) leaves the object in the room where it is. The boards of 205
 hang on the window frames (`0xc0`, `0xc2` …) and fall with `super_reset`.
 
+### See-through and animated objects, the water (observed, December 2026)
+
+- **Attribute** (`obj+0x10`, ins[12]): `0x02` the object's semi-transparent texels (palette
+  entries with bit 15) blend; bits 2-3 say how (`0x8002c25c`, into bits 5-6 of the texture page):
+  0 half and half, 1 added, 2 subtracted, 3 a quarter added. `0x10` no lighting. Seen: `0x12`
+  (glass of 10B, 10C, 206; 507, 612), `0x06` / `0x16` (light: 11C, 20E, 60A, 703), `0x0e` (60D),
+  `0x1a` (water, puddles of 302, 40B).
+- **Animation** (ins[3]-[5] = mode, ticks per frame, frames; list `0x800ce798`, 76 bytes each,
+  `FUN_8003353c` every tick): mode `0x80 | m` copies 16 colours from the object's own CLUT row
+  (x = frame * 16) to the row at (304, 480 + n) its faces are drawn with (`FUN_80033678`: m = 1
+  once, 2 loop, 3 / 4 to and fro); `0x40 | m` would copy a 64 x 64 texture block
+  (`FUN_80033840`). Disc 1 uses only `0x82`: the water (4 or 7 frames of 4 ticks), 302, 507, 60A,
+  612. Room 204's object has the mode too, but a texture of 256 colours (DS: left alone).
+- **Type 1 is the water**: a plane of tiles, 1800 x 1800 each, one quad per tile, all showing
+  texels 0-63. ins[8] (`obj+0x10e`) picks its shape: columns and rows at `0x80096124`, a bit mask
+  per row at `0x80096154` (+ 2 * the byte at `0x80096144`); 15 shapes, checked against the
+  models of 13 surfaces. `FUN_8002e3f4` draws the tiles whose middle lies in the camera's view area.
+- `mizu_div_set` (`0x5d`, `0x80053fd0`): how many tiles may be cut up. `FUN_8002e740` /
+  `FUN_8002e8a0` replace the tile under Leon, the partner, every crate and every enemy by 13
+  pieces (UV grid `0x80096250`), because the PS1 sorts whole polygons: the pieces before the legs
+  cover them, the others not. The DS has a depth buffer and needs none of it.
+- **DS port** (`upload_object_texture`, `upload_veils`, `draw_water`, `main.c`): half and half is
+  a polygon alpha of 16, frames are palettes of 16 colours. What is subtracted or added becomes a
+  texture with an alpha per texel (A5I3) for every frame, 32 KB at most (else halved): black with
+  amount / 8, or light with amount / 23. A share is not an amount: subtracting 5 of 31 leaves the
+  lights on the dark water and blackens the rest. So `water_alphas` thins the veil tile by tile
+  where the picture under it is bright (least squares over 36 points, new with every camera).
+  Computed against the exact subtraction: 1.1 of 31 off over all views with one density for all
+  tiles (the solid plate before: 5), 0.6 to 1.2 with each tile's own in the five views tried. `obj2ds.py` keeps bit 15 of the palettes for this.
+
 **DS port:** `objects_tick`, `objects_aots`, `push_tick`, `object_matrix`,
 `game_draw_attached` (`source/main.c`; `ST_PUSH`, `player.on_object`); enemies are stopped
-at the boxes by `game_blocked` instead of being pushed out. Not ported: the splash of a
-crate, the water carrying crates (306 moves them by script), flag `0x200`.
+at the boxes by `game_blocked` instead of being pushed out. Nothing is missing
+for the disc: a crate falling into water works out twelve places round it (`0x80034530`) but calls
+no effect there, so the PS1 shows no splash; the AOT that moves what stands in it (type 8,
+`0x8004e1f0`) and object flag `0x200` (pushed out of Leon, `0x80033c70`) are used by no room, and
+306's lifts move their crates by script (`speed_set`, `add_speed`).
 
 ## 5. Effect sprites (ESP)
 
@@ -463,35 +697,99 @@ crate, the water carrying crates (306 moves them by script), flag `0x200`.
 
 - Block: u16 frames, u16 sprites, u16 CLUT id, u16 texture page; frames of 8 bytes (first
   sprite, sprite count, time, size, …): time 255 = go to frame <first sprite>, time 0 = end;
-  sprites of 4 bytes (u, v, s8 x, s8 y from the anchor); then a u16 table of sub effects,
-  each a list of 24-byte parts (mode 11 = repeats, first frame, scale x/y in 1/4096, fall and
-  speed for glass shards, 0x0800 = mirrored).
+  sprites of 4 bytes (u, v, s8 x, s8 y from the anchor); then a u16 table of sub effects (in
+  u32 units), each u16 parts, u16, then per part u16 records, u16, records of 24 bytes: see
+  "The parts' programs" below.
 - Core texels: `COMMON/DATA/CORE01.TIM` (no header, 512 × 256 at 4 bpp) at VRAM (896, 256):
   pages 0x1e (left: smoke, fire) and 0x1f (right: blood, gun). Palettes: VRAM (272, 480 + row),
   as in `COMMON/DATA/TEX_PAL.TIM`.
-- Room effects: RDT offset 20 = one 4 bpp TIM per used slot, with its own palettes.
-- `sce_espr_on` (`0x3a`, 16 bytes): ?, id, sub | row << 3, object type, object index, u16
-  parameter (high byte looks like a size), s16 x, y, z, s16 direction. `sce_espr_kill`
-  (`0x4c`, 5 bytes): id, type, object.
-- `tools/resp2ds.py`, `source/roomfx.c` (the engine plays the first part of each sub effect).
+- Room effects: RDT offset 20 = one 4 bpp TIM per used slot, with its own palettes; they go below each
+  other to VRAM (288, 480) in slot order (`0x8001b724`).
+- A palette row past an effect's own is therefore one of another effect. The game uses that: core effect
+  4 row 10 (dust under a thrown Leon, `0x801041f8` in the overlay of `0x2b`) = effect 0 row 2; 503's room
+  effect `0x15` row 5 = `0x16` row 2 (green); core effect 1 rows 4 and 5 (`0x8003a290`, `0x8003fcb8`,
+  `0x80044dc4`, not started on the DS) = effect 2 rows 2 and 3. All other calls and scripts stay within
+  rows 0-3. DS: `palette_row` (roomfx.c) finds the lender, so `core_fx.bin` needs no more rows.
+- `sce_espr_on` (`0x3a`, `0x80052920`, 16 bytes): ?, id, sub | row << 3, owner kind, owner
+  index, u16 parameter (the size), s16 x, y, z, s16 direction. The place is in the owner's
+  frame and turned with it (`FUN_80052db4` picks its matrix, `FUN_8001d278` works the place
+  out): kind 0 the world, 1 Leon, 2 the partner, 3 enemy n, 4 room object n; `0x80 | who << 5 |
+  part` = that part of Leon (0) / the partner (1) / enemy n (2). The flags of the effect's part
+  (u16 at +18 of its 24 bytes): `0x0800` = it keeps following the owner, else it stays where the
+  owner was at the start; `0x0200` = a flat quad turned by `sce_espr3d_on`'s three angles and the
+  owner, else it faces the camera; `0x1000` semi-transparent. (`0x0800` was taken for "drawn
+  mirrored" before; the PS1 never mirrors a sprite, `0x8007339c`.)
+- `sce_espr_kill` (`0x4c`, 5 bytes): id, type, owner kind, index - only this owner's effects.
+- DS: `scripted_on`, `turn_axes`, `roomfx_kill` (roomfx.c), `game_effect_place` (main.c). An effect
+  whose owner is not in the room is not started; if the owner goes later it stays at the last place.
+- `tools/resp2ds.py`, `source/roomfx.c`, `tests/roomfx_host.c`.
+
+### The parts' programs
+
+Every part of a sub effect becomes an instance of its own (96 slots of 124 bytes at `0x800d0838`,
+taken from the end; the later parts end with the first). It works on a copy of its current record:
+
+| offset | field |
+|---|---|
+| 0, 1 | handler A and handler B (table `0x80095d00`) |
+| 2, 3 | for the handlers: mostly the first frame and a time or a second handler |
+| 4, 6 | scale x and y, 4096 = 1 |
+| 8-10 | s8 acceleration x, y, z |
+| 11 | records to go on by at the next change |
+| 12-16 | s16 speed x, y, z |
+| 18, 20, 22 | for the handlers: mostly the flags, texture page bits, a random range |
+
+The first record usually only has handler 01, which sets flags, frame and blending and copies the
+next record over (`0x8001d614`). Flags: 1 plays its frames, 2 moves, `0x200` flat quad, `0x400`
+moves along the owner's axes instead of its own direction, `0x800` follows the owner, `0x1000`
+semi-transparent, `0x2000` and `0x8000` both needed to be drawn. The blending is bits 5-6 of the
+page: 0 half and half, 1 added, 2 subtracted, 3 a quarter added.
+
+A frame (`FUN_8001ccec`): handler A of all instances; then for each its place, handler B, the
+movement (place += speed, speed += acceleration), its frames. The handlers are listed with
+their addresses in `run()` (roomfx.c): waits, random first frames, fires that grow and burn
+down, blood trails that start the next drop, water jets, things that fall until they meet the
+floor, a wall or water (`FUN_8004c348`, `FUN_8004ef44`), and so on. Left out on the DS: what
+deals damage (enemy.c and main.c do that), the shot sounds of 07, and the engine's own effects
+that enemy.c or main.c moves with a handle play only their first visible part.
+
+**Size:** a texel is parameter / 4096 x scale / 4096 x 16 units (`0x8007339c`); on a flat quad x
+the camera's distance / 16 (`0x80073640`). The DS took only the parameter's high byte before, so
+scripted effects were about three times too small. The guns' effects stay at about a third of the
+PS1's size on purpose (`GUN_FX_SIZE`): the original's looked far too big on the small screen.
+
+**Blending:** the DS has only an alpha. Where an effect is only added or subtracted, what is nearly
+black in it is invisible on the PS1 but made dark boxes here: `glow()` drops those colours and draws
+dim palettes brighter with less alpha. Each instance has its own polygon id, as the DS does not blend
+translucent polygons of one id with each other.
 
 ### Shadows and blood pools
 
 Every character has a shadow (`obj+0x16c`, placed each frame by `FUN_80016254`): a flat
 quad on the floor under one of its parts, turned with it, that the PS1 draws by subtracting a
-colour from the picture. Its fields (shorts): 0 / 1 offset (turned by the facing), 2 / 3 size
-along / across the facing, 4-6 world position at floor height, 7 flags, 8 facing, 10 the
-part it follows. The room scripts set it with `kage_set` (op `0x60`, `scd_op_60`: work 1 / 2 /
+colour from the picture. Its fields (shorts): 0 / 1 offset (turned by the facing), 2 / 3 **half** size
+along / across the facing (`0x8001633c`: the corners are at -(w + 2) and +w), 4-6 world position at
+floor height, 7 flags (4 drawn, 8 hidden), 8 facing, 10 the part it follows. Every init makes one
+(`0x80015e20`: 0x808080 unless it names a colour); character flag `0x400` hides it. The room scripts
+change it with `kage_set` (op `0x60`, `scd_op_60`: work 1 / 2 /
 3 + index, colour, u16 sizes, s16 offsets): room 100's zombies `bf bf bf` (grey) 400 x 600,
 the corpses of 113, 119 and 301 `10 bf bf` 800-2000 - a subtraction that takes little red:
 blood. A zombie that dies (routine 7, `0x8010a380`) gets that colour, and its shadow grows by
 5 a frame on both sides for 120 frames; Leon's (`0x8003ce98`) by 8 for 60.
-**DS** (`enemy.c`): zombies start with the grey 400 x 600, `kage_set` sets any enemy's; the
-DS has no subtractive blending, so it is a translucent soft disc (a 32 x 32 A5I3 texture) of
+**DS** (`enemy.c`): `init_shadow` has the table of what each type's init gives (which part, size,
+offset); none have the crow's kin `0x23`, `0x29`, `0x37`, `0x3e`, `0x3f` and `0x2c`, `0x2d`, `0x2f` (flag
+`0x400`). Leon's (`enemy_player_shadow`): 500 x 600, Ada and the women 420 x 520, Sherry 370 x 460.
+It lies at the floor under the part (`0x80025d9c`): a licker on the ceiling has one below it, smaller the
+higher it hangs (`0x80100c40`: (9000 - height) / 9000); a spider on a wall or in water has none
+(`0x80104d6c`, `0x80100260`). `shadow_dies`: dog `10 bf bf` and Ivy `6f 3f 3f` + 8 for 90 ticks
+(`0x801048c0`, `0x8010489c`), licker + 4 for 112 (`0x80100bc4`). The DS has no subtractive blending, so it
+is a translucent soft disc (a 32 x 32 A5I3 texture, falling off as the PS1's does) of
 what the subtraction leaves (dark red or black) at the strongest subtracted part's opacity.
 3D pixels with alpha only blend with the background picture when it is the mixer's second
 target: `REG_BLDCNT = BLEND_DST_BG3` (before, the effects' alpha was ignored over the picture).
-Leon has no shadow yet.
+The legs of a zombie torn in two have a shadow of their own (`0x8010b764`, 500 x 700, blood when they lie;
+`legs_tick`), a dead spiderling leaves its own as a green stain (`0x80100c70`; `spiderling_stain`), and
+Marvin (`0x4a`) has none until he is a zombie: his init (`0x80059738`) frees it (`0x80059754`).
 
 ## 6. Item pictures
 
@@ -514,15 +812,28 @@ Each is named after the room that plays it (room 2040 plays 10, the licker).
 
 `COMMON/BIN/DIEDEMO.BIN`, loaded at `0x80190000`, states in table `0x80193560`, per game tick:
 
-1. Delay by killer type (table `0x8019338c`; zombies 95 ticks).
+1. Delay by killer type (table `0x8019338c`; zombies 95 ticks). **The PAL disc never waits:** its
+   state 0 goes on by 2 (`0x80190298`–`0x801902ac`), past this state; what is seen there is the
+   disc loading the overlay. The DS loads nothing and keeps the table's wait. State 0 also holds the
+   camera (`0x80190240`: `0x800c77d4 | 0x140`): from here on nothing Leon's body does cuts to another.
 2. The screen fades to white, faster and faster (`0x801902fc`); it stays white while the
    voice clip still plays.
 3. A free camera circles the body (`0x80191200`): parameters per killer in `0x801933ac`
    (28 bytes: radius, shrink per tick, vertical speed, turn speed and start offsets, eye
    height, duration, target type, bone). Zombies: radius 3000 − 8/tick, eye 1000 above the
-   hip, turning 2/tick from facing + 600, 91 ticks.
+   hip, turning 2/tick from facing + 600, 91 ticks. Two pairs of turn speed and start: whether
+   the two look the same way (`FUN_800152b0`) or not; the point is a bone of Leon or of the
+   killer. Types in `0x80193550` (`00 10 22 20 30 27 2e 33 31 23 2a 2b 34 36 24`): below `0x20`
+   = `0x10`, `0x39` = `0x2e`, unknown = the first; the first form of `0x34` has no wait and
+   `0x33`'s camera.
 4. `COMMON/DATA/DIED00.DIE` (TIM 256 × 192, 8 bpp; the rest of the file is graphics for its
    ripple effect) behind the body, the light flashes red (`0x80190e88`, 170 ticks).
+   **Without a named killer** (`0x800c77b4 & 0x100` clear: a plain blow, fire, the partner's
+   death) the white comes slowly (+2 instead of +24 a tick), there is no orbit and no red light,
+   and the camera variant is `0x801908fc`. Named (`0x800c79a8`): the zombie's bite in its hold,
+   the dog from the front, the alligator's meal, the licker's leap, Mr. X's two-handed blow,
+   `0x2b` impaling, Ivy's bite, the killing scenes of `0x30`, `0x31`, `0x33`, `0x34`, `0x36`.
+   **DS:** `die_rows`, `game_player_killer`.
 5. The camera rises and spins, the light dies, the screen fades out (`0x80191080`, 163 ticks);
    then the title.
 
@@ -544,32 +855,114 @@ fade out, the end) run the script `0x8011a5b8` - 19 steps (jump table `0x8011a02
   table `0x8011cb50` (CONGRATULATIONS!!, RANKING, CLEAR GAME, TOTAL TIME, NUMBER OF SAVES), the
   letter (text 4 + rank) and the scenario (texts 9-12), and ten glyphs (`FUN_8011b704`) for
   hh:mm:ss and the saves. 1200 frames later (START after 300) the picture fades out.
-- Steps 6-18: the reward (special weapons, "YOUR REWARD … CHECK ITEM BOX!!"), the clear data
-  for the other scenario (`FUN_8011c1bc` sets its start: character, HP, room; MEM_CARD.BIN via
-  `FUN_800311c4`), the extra modes' pictures; then `0x8011a334`: 60 frames, the new-game reset,
-  the title (sub-program 0).
+- Step 6, only with something new to give: the picture fades out and in with the reward
+  ("YOUR REWARD", texts 18-20 the weapons `0x0F` / `0x11` / `0x12`, "YOU WILL RECEIVE LESS POINTS
+  …", "CHECK ITEM BOX!!") for 900 frames, START after 300.
+- Step 7, the clear data (`FUN_8011c1bc`, saved by MEM_CARD.BIN via `FUN_800311c4`): character
+  **and** scenario change over (after Leon A Claire B, on disc 2). It is a new game's start - A
+  room 100 at 18802, -3164 facing 2048, B room 104 at -17920, -21722 facing 400; 200 HP, the
+  things of a new game, only the flags 1:0, 1:1 and 1:5 (EASY) kept - with the special weapons,
+  old and new, in the item box from its third slot on. Its name on the card is "Scenario 1st" /
+  "Scenario 2nd" (places 15 / 16); loaded, it starts with the opening movie (`0x801bf734`). A
+  count of rounds (`0x800cc77e`) goes up after each B.
+  Flags 0x1d (`0x800cc628`, 8 bytes) and the rounds are carried over: after A all of them, after B
+  only `0x13` and `0x14`.
+- Steps 8-16, after a B scenario only: the extra modes and a hint, see "The extra modes" below; then
+  `0x8011a334`: 60 frames, the new-game reset, the title (sub-program 0).
+- Steps 17 / 18, the end of an extra mode (flag 1:6, `0x8011a29c`): nothing of the above. MAIN30 over a
+  black screen, text 0 ("Agent survived …") from frame 180 to 500, text 1 ("End of one nightmare …")
+  from 640 to 1060, 1200 the end. No results, no rank, no reward, no save.
 
 **Rank** (`0x8011b9dc`): the play time (`0x800cc2a0` + VSyncs since the start / load; 216000 an
 hour) costs 10 points for every started hour over 2.5 (at most 10); saves (`0x800cc2c0`) 5 each
 (20 or more: all 100); first aid sprays used (`0x800cc2be`) 15 each (6 or more: all 100). The
 sum of the three; a special weapon (flag 1:8) takes 50 off. Rank = how many of 269, 199, 144,
-99, 0 the sum is under: A (269 and more) … E. The rewards, each with rank A or B and unless
-already owned (`FUN_8011c0d8`): all time points (2.5 h) → item `0x11`; scenario B with no
-spray → `0x0F`; no save → `0x12`.
+99, 0 the sum is under: A (269 and more) … E. The rewards, each with rank A or B, not on EASY and
+unless already owned (`FUN_8011c0d8`: carried or in the box): all time points (2.5 h) → item
+`0x11`; scenario B with no spray → `0x0F`; no save → `0x12`.
 
 Texts: a glyph table at `0x8011c914` (10 bytes: tpage, clut, u, v, w, h, screen w, h; `END00.TIM`
 sits at VRAM x 512, its palettes from y 480), strings of glyph numbers at `0x8011ccc4` (0xFF
-ends one; A = 0 … Y = 22, digits 23-32, `:` 36, space 38). **DS port:** `ending.c` (steps 0-5
-and the end; no rewards, clear data or extra modes), `tools/ending2ds.py` (`ending/pic0..4.bin`,
-`ending/text.bin`), play time and sprays in the saves (version 5).
+ends one; A = 0 … Y = 22, digits 23-32, `:` 36, space 38). **DS port:** `ending.c` (steps 0-6
+and the end), `tools/ending2ds.py` (`ending/pic0..4.bin`, `text.bin`, `reward.bin`), play time and
+sprays in the saves (version 5), `tests/ending_host.c`. The clear data (`clear_data`, main.c) is for
+**Leon's other scenario**, the only other one on this disc: a slot of `re2ds.sav` that was never
+saved at a typewriter (saves 0). NEW GAME goes on offering LEON A and LEON B. Of flags 0x1d the
+clothes (5, 6, `0x0F`) are not carried over, as the PS1's next scenario is the other character's.
+
+### The extra modes: The 4th Survivor, The To-fu Survivor (observed December 2026)
+
+**Earning them** (`0x8011bf6c`, after a scenario B, not on EASY: `0x8011bdb4` returns before). While
+flag 0x1d:`0x13` is clear, rank A sets it: The 4th Survivor. Once it is set (from an earlier round),
+0x1d:`0x14` is clear and `0x800cc77e` >= 2 - so at the end of the third B at the earliest, whatever
+the rank -: The To-fu Survivor. They are **no line of the title menu**: the picture (END12 / END14, 340
+frames, START after 180: "You can play another scenario if you make a new save data.") is followed by
+the memory card, and the mode is a clear data to be loaded with LOAD GAME, on the card "Hunk" / "Tofu"
+(`0x801bf3b0`) and "4th Survivor" (place 17 for both). It starts without a movie. The hint END13: A
+without Brad's special key (8:`0x9c`) sets 0x1d:`0x12`; B without it as well shows it, texts 27
+(frame 40-240) and 28 (240-440). SUB_33 plays from the clear data on.
+
+**The start** (`0x8011c1bc` with flag 0:`0x1c`, block 4 of INIT_TBL.DAT): room 304, camera 3, at
+-7423, -24492, facing 2048; type `0x0C` Hunk with 200 HP or `0x0D` To-fu with 400; flag 1:6, 1:0 and
+1:1 stay as they were (Leon's: B). No timer. Things (`0x800a12b4`, rows 22 / 33): Hunk VP70 18, shotgun
+5, magnum 8, handgun bullets 150, shells 15, magnum bullets 8, two G+B herbs; To-fu the knife, two
+green herbs, a blue one. Both the G-virus (`0x52`) in the slot of the lighter.
+
+**In play.** The scripts of 109, 10A, 10C, 10F, 110, 112-114, 200, 201, 204, 205, 207, 20A, 20B, 20F,
+211, 216, 219, 21A, 302-304 and 30B ask for 1:6. They then set no items, item boxes or typewriters (so
+no saving), turn the doors off the way into messages and place their own enemies. The way: 304 303
+30B 302 21A 219 216 211 20F 20B 20A 200 201 204 205 207 10C 114 113 112 110 10F 10A 109 11C. Two
+doors off it stay doors: 30B to 305 and 10A to 21B; whether one can walk to them is not settled.
+
+| Room | Enemies | Room | Enemies | Room | Enemies |
+|---|---|---|---|---|---|
+| 303 | `13`, `1f` x 4 | 20F | `20` x 3 | 207 | `39` x 2, `2f` |
+| 30B | `12` x 4 | 20B | `1f` x 7 | 10C | `2a` |
+| 302 | `25` x 2 | 20A | `1f` x 6 | 113 | `24` x 3 |
+| 21A | `20` x 3 | 201 | `26`, `25` x 2 | 110 | `39` x 2, `2f` |
+| 219 | `1f` x 6 | 204 | `22` x 3 | 10F | `1f` x 7 |
+| 216 | `20` x 3 | 205 | `2f`, `2e` x 2 | 10A | `1f` x 6 |
+| 211 | `21` x 9 | 114 | `1f` x 7 | 109 | `2a` |
+
+The engine has them all. Room 304's scene opens the locks 9 and 4 (flags 0x1f) and gives the maps of
+several pages. Killed enemies count in group 7 throughout (`0x800188b0`). The player's scripted moves
+come from the RBJ set with mask bit 31 instead of bit 0 (`0x800187a0`; 10C, 112, 11C, 200, 304). The
+status screen draws no item marks on the map (`0x80069c70`). To-fu (`0x80039174`): the block's
+colour is red 128, green and blue HP * 128 / 400, blue + up to 64 while poisoned; crumbs (effect
+`0x01262000`) every 8th key of running (`0x8003a210`) and of the knife (`0x8003fc34`); his steps are
+sounds 11 and 12 of his voices (CORE0D, `0x8005797c`). Pictures of the death: DIED0C, DIED0D.
+
+**The end:** 11C, the helicopter; its script sets 0:`0x0a`, then steps 17 / 18.
+
+**DS port:** `extra_type`, `run_ending`, `clear_data`, `new_game_state` (main.c); `ending_gifts`,
+`ending_gift`, `ending_survivor` (ending.c); `rounds` in the saves (version 10); the converter's
+stand-in doors stay off with 1:6 (`script_room_enter`). The mode is a clear data in `re2ds.sav` as on
+the card. `make DEBUG_HEAP=1` alone also offers both at NEW GAME. All they need is on disc 1. The DS
+map has no item marks anyway. Not certain: the size of the crumbs is the PS1's, unseen so far.
+
+### The title's menu and the options (TITLE.BIN, CONFIG.BIN; observed December 2026)
+
+The title's lines are LOAD GAME, NEW GAME, OPTION (`0x80190b80`). OPTION runs CONFIG.BIN
+(sub-program 3, `0x801bf218`); in play SELECT does (`0x80025058`). Its pages: BUTTON CONFIG. (TYPE A,
+B, C: `0x800cc2ae`), SOUND (STEREO / MONAURAL `0x800c6221`, BGM.VOL `0x800e050c` and SE.VOL
+`0x800de0f0`, 0-100), MONITOR ADJUST (a picture; there is no screen position), RESET. TYPE A and B
+aim by hand (`0x800cc2c8` bit 31), B has the cancel on the run button too; TYPE C turns to the enemy
+by itself, and the left shoulder button to the next one (`0x800425a8`, 12 ticks at `0xd8`). The PS1
+starts with TYPE A and keeps the settings in every save game.
+
+**DS port:** `options.c` with `tools/config2ds.py` (`menu/config*.bin`; the pad's picture is a DS),
+buttons and touch, `tests/options_host.c`. The settings are in a file of their own, `re2ds.cfg`,
+written as safely as the saves (`settings_write`), so old saves load as before. Offered are TYPE A
+and C, and C is the start, as the port always aimed (one constant in save.c). The music volume
+covers the movies' sound as well, the effects' not the voices.
 
 ## 9. Item use, reloading, effects of a shot
 
 **Messages** (November 2026): the PS1 writes them over the picture in the font of
 `COMMON/DATA/TEX.TIM` (first texture page: an 8 × 8 font in ASCII order at y 0 / 8 / 16, and
 the message font in 14 × 14 cells from y 28, 18 to a row: `.` `(` `)` … `0`–`9`, `A`–`Z`,
-`a`–`z`, then kana). **DS:** `tools/font2ds.py` → `menu/font.bin`; `msgtop.c` draws the page the
-lower screen shows also over the bottom of the picture (sprites, OAM 2–9), white with a
+`a`–`z`, then kana). **DS:** `tools/font2ds.py` → `menu/font.bin`; `msgtop.c` draws the page
+over the bottom of the picture (sprites, OAM 2–9), white with a
 shadow, item names and the chosen answer green.
 
 **Poison** (observed, November 2026): an effect with bit 8 of its byte 30 that hits a
@@ -577,11 +970,20 @@ player (`0x8001fae8`: the spiders' spit; two more places, `0x8002181c`, `0x80023
 `0x800c7a0c` = 5400 and the counter `0x800c7a0e` = 30. Nothing counts `0x800c7a0c` down:
 while it is not 0 Leon's routine (`0x80039294`) takes the counter down every frame and at 0
 one HP - never the last - and starts it at 30 again; he walks as in Caution (`obj+0x151` =
-1, `0x8003979c`), his model gets a tint (`0x800ac371`, up to 64) and the status screen says
+1, `0x8003979c`) and the status screen says
 Poison (`0x80064a28`, before Fine / Caution / Danger). The blue herb and its mixes, `plc_heal`
 (`0x83`: full HP too) and `poison_clr` (`0x87`) end it; `poison_ck` (`0x86`) asks. **DS:**
-`player.poison`, `poison_tick`, `game_player_poison` (the spiders); save version 6. The
-tint is left out.
+`player.poison`, `poison_tick`, `game_player_poison` (the spiders); save version 6. The tint in
+Leon's routine (`0x8009c371`, up to 64) is only for character `0x0D` (`0x80039174`: Tofu, who also
+reddens with his wounds): a poisoned Leon has none.
+
+**Shots of the handguns** (December 2026): the Browning (`0x03`, `0x80040ca4`) has the VP70's flash
+and one keyframe later smoke and the casing. The custom handgun (`0x04`, phase 2 `0x8004502c`) fires
+a burst: with the button held another round on keyframes 3 and 6 of its move, otherwise the move
+goes on from 10; flag 4:`0x7e` would make it single shots, nothing on disc 1 sets it. The gatling
+gun (`0x12`, phase 2 `0x800453d8`) aims straight only: barrels up (move 10, sound `0x0B`), fire
+while held (11; hits on two frames of three, 8 each), barrels down (13, sound `0x0C`).
+**DS port:** `shot_fx`, `burst_tick`, `gatling_tick`.
 
 See [player-control.md](player-control.md), section 5.
 
@@ -631,11 +1033,11 @@ the stairs of 111 and 118 and stop the same way before and after, not looked int
 The DS measures these shapes (`penetration`: triangles and the diamond as polygons, the
 stadiums by the distance to their axis); it used to take 1-5 as whole boxes (invisible walls
 in their empty halves, e.g. room 103's walkway) and 7 / 8 as ellipses (corners cut).
-The DS blocks a step that leads into a box deeper than the circle already was (the PS1
-pushes out): whoever stands in a box may walk out and along it (room 101: the script puts a
+The DS blocks a step of Leon that leads into a box deeper than the circle already was (the PS1
+pushes out; enemies are pushed out here too: `game_push_out`, enemy-others.md 19): whoever stands in a box may walk out and along it (room 101: the script puts a
 zombie into the shop window, box 11, and makes the window solid again; with "not deeper or
 equal" it was stuck there). Lines of sight (shots, enemies spotting Leon) ignore a box one end
-stands in. Enemies keep off each other (`crowded`) but not off people (Kendo's body wedged
+stands in. Enemies keep off each other (`put_apart`, `crowded`) but not off people (Kendo's body wedged
 that zombie in). An enemy is drawn only while it stands in the view area of the shown camera
 (PS1 `FUN_80026598` draws Leon and the enemies with the room objects' test `FUN_8002bc00`;
 `camera_view_area`): room 101 parks the zombies that break through the shop window at
@@ -663,7 +1065,9 @@ and the two parts of a sub piece (`0x800cf118`, `0x800cf120`).
   slot whose mode is 0. A mode other than 0 waits for the room script's `sce_bgm_control`
   start (gun shop 101: `0x41`, room 204: `0x49`). The same piece goes on across rooms; entered
   with a mode other than 0 it fades out (90 frames). Leaving for another piece fades
-  everything out over 90 frames (`FUN_800561a8` → `FUN_80056c20`).
+  everything out over 90 frames (`FUN_800561a8` → `FUN_80056c20`). The starting table is one of
+  five in INIT_TBL.DAT (1772 bytes each: Leon A, Claire A, Leon B, Claire B, the extra modes); Leon's
+  B differs from his A in 26 rooms. `bgm_table.bin` has 0, 2 and 4, `music_table_reset` picks.
 - `SUB_xx.BGM` holds two sequences (the first at offset 0) and one VAB; the last 16 bytes give
   VB, VH, the second sequence, 0 (`FUN_80056828`). 47 of the 141 table entries name one
   (ambience and stingers: 104, 106, 108, 204, 206, 213, ...). The file index tables are
@@ -732,3 +1136,23 @@ music fade out on their own: bells, plucks - without it SUB_01's bell in the cit
 a siren), release after the note off (up to ~6 s). Step every 2^max(0, shift − 11) samples of
 step << max(0, 11 − shift) (psx-spx), summed over 735 samples a frame; a fading voice ends
 when its DS volume (0..2047) comes to 0, or below 1/128.
+
+## 12. Main memory and the picture's budget (counted, December 2026)
+- The heap is what lies between `__main_bss_end` and `0x023f0000`: 2942 KB. `tools/heap_rooms.py`
+  plays the engine's loads and frees with the real file sizes in a model of the C library's
+  `malloc`; 72 KB for FAT, NitroFS and libnds in it are an estimate. The fullest rooms: 617
+  2546 KB, 40A 2410, 202 2405, 409 2386, 604 and 603 2371, 303 2353, 704 2335, 204 2325, 500 2251.
+- The sums always fitted; what failed was a large file in a heap in pieces (604's sounds, 603's
+  `em16`, 617's voice). Hence the order in `load_room`: everything of the old room goes first but
+  its sound bank, then the new files. What stays for good (`core_fx.bin`, the map's buffers) is
+  loaded before the first room. `share_room_set` keeps equal `_rbj*` files once (301: 110 KB).
+  When a file does not fit, `asset_alloc` asks `asset_low` (main.c: the map's 112 KB) and tries
+  again.
+- `tools/room_spawns.py`: which enemies the scripts can put into a room at once.
+- `tools/gx_budget.py`: vertices and polygons of the worst view of each room. Over the limit of
+  `enemy_draw` (5900 / 1980) only with everybody in one view: 700, 205, 30B; 111's statues alone
+  come to 4800 vertices.
+- `make clean && make DEBUG_HEAP=1` (`debugtop.c`), over the game's screen: room, heap free,
+  largest block, least so far (KB); vertices and polygons now and the most of the room;
+  milliseconds of work now, the most, and the longest pass; the last file that failed (also on
+  the emulator's debug output, with the reason).

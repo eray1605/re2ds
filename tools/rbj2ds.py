@@ -4,7 +4,9 @@ RBJ: u32 table offset, u32 count, then data; the table holds count pairs of
 offsets relative to RBJ: the first points to a u32 mask followed by the EMR
 (keyframes, no armature, like a PLW), the second to the EDD. The mask
 says who uses the set (FUN_800187a8): bit 0 the player, bit n >= 2 the
-enemy of sce_em_set slot n - 2 (bit 1 is the partner; later sets win).
+enemy of sce_em_set slot n - 2 (bit 1 is the partner; later sets win). In
+the extra modes (flag 1:6) the player's is bit 31 instead (rooms 10C, 112,
+11C, 200, 304).
 
 Player sets usually hold the special moves at animations 6..9 (pl_move_08 /
 09: climb up, jump down, falling, landing; lengths 50, 15, 20, 20); others
@@ -13,7 +15,7 @@ animations shared by Leon and Kendo.
 
 Writes an RMD1 file without display lists (the character's own are used)
 with all animations of a set: out.bin for the player's, out_p.bin for the
-partner's (Ada, Sherry), out_e<slot>.bin for enemies. Rooms without such sets get no files.
+partner's (Ada, Sherry), out_x.bin for the extra modes' player, out_e<slot>.bin for enemies. Rooms without such sets get no files.
 
 Usage: python3 -I rbj2ds.py ROOM1010.RDT out.bin
 """
@@ -93,16 +95,18 @@ def write_set(d, emr, anims, out):
 def main():
     src, out = sys.argv[1], sys.argv[2]
     stem = out[:-4] if out.endswith(".bin") else out
-    for old in [out, stem + "_p.bin"] + glob.glob(stem + "_e*.bin"):
+    for old in [out, stem + "_p.bin", stem + "_x.bin"] + glob.glob(stem + "_e*.bin"):
         if os.path.exists(old):
             os.remove(old)
     d = open(src, "rb").read()
-    player, partner, enemies = None, None, {}
+    player, partner, extra, enemies = None, None, None, {}
     for mask, emr, anims in read_sets(d):
         if mask & 1:
             player = (emr, anims)
         if mask & 2:
             partner = (emr, anims)
+        if mask >> 31:
+            extra = (emr, anims)
         for slot in range(MAX_SLOTS):
             if mask >> (slot + 2) & 1:
                 enemies[slot] = (emr, anims)
@@ -110,9 +114,11 @@ def main():
         write_set(d, *player, out)
     if partner:
         write_set(d, *partner, f"{stem}_p.bin")
+    if extra:
+        write_set(d, *extra, f"{stem}_x.bin")
     for slot, s in sorted(enemies.items()):
         write_set(d, *s, f"{stem}_e{slot}.bin")
-    if not player and not partner and not enemies:
+    if not player and not partner and not extra and not enemies:
         print(f"{src}: no room animations")
 
 

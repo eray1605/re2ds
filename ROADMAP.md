@@ -34,8 +34,8 @@ Disc 2 (Claire) has the same structure.
 - **Texture memory 512 KB** (banks A–D): Leon 96 KB, masks 64 KB, effects, room objects and
   room effects within budgets (96 KB each), the rest for enemies.
 - **Sound: 16 channels** (PS1: 24) → a sequencer with channel priorities.
-- **The second screen** as an advantage: inventory, map and status on the lower screen with
-  touch.
+- **The second screen** as an advantage: the map always above, the game below, where the
+  inventory and the other menus take its place and can be touched.
 
 ## Phases
 
@@ -50,8 +50,9 @@ Disc 2 (Claire) has the same structure.
   the PS1 handlers.
 - Cutscenes: `plc_*` (characters moved by the scripts), camera cuts, voices, room objects and
   their movement (`speed_set` / `add_speed`), effects (`sce_espr_on`).
-- Open: `0x1b` (a loop with a variable count, not used on disc 1), head turning (`plc_neck`),
-  room lighting (`0x7c`–`0x7f`).
+- Done as well: head turning (`plc_neck`) and the room lights with their changes by the scripts
+  (`0x6a`, `0x6b`, `0x7c`–`0x7f`).
+- Open: `0x1b` (a loop with a variable count, not used on disc 1).
 
 ### Phase 3 – the player (M) – mostly done
 - Done: tank controls, health animations, pose blending, aiming / firing / reloading for the
@@ -60,33 +61,34 @@ Disc 2 (Claire) has the same structure.
   heavy recoil).
 - Done as well: the sub machine gun and the flamethrower (continuous fire, handler
   `0x800442cc`), hurt and killed by enemies without a grab (PLD animations 2–5).
-- Open: grenade launcher, bowgun, rocket launcher, crawlers and bursting heads (shotgun
-  and magnum), pushing objects, the death scenes of other enemies.
+- Done as well: the rocket launcher, the custom weapons, the gatling gun, headless and split
+  zombies, pushing objects, the side pack, the control types A and C.
+- Open: Claire's weapons (grenade launcher, bowgun, Spark Shot).
 
-### Phase 4 – enemies (XL) – zombies, dogs, crows, lickers, spiders done
+### Phase 4 – enemies (XL) – every type of disc 1 there, details open
 - Done: zombies with the original AI, path zones, hits, falling, dying, eating, people moved
   by scripts; dogs, crows, lickers (on the floor) and spiders after their overlays
-  ([docs/enemy-others.md](docs/enemy-others.md)). Other types run the zombie AI and strike
-  instead of grabbing.
-- Mr. X walks and punches (first version).
-- Open: lickers and spiders on ceilings / walls, moth, plant, cockroach, alligator, G (all
-  stages); head shots and severed parts as in [docs/damage.md](docs/damage.md).
+  ([docs/enemy-others.md](docs/enemy-others.md)).
+- Done as well: lickers and spiders on walls and ceilings, Ivy, moth and larvae, cockroaches, the
+  alligator, Mr X, the embryo, G in all stages, the partner.
+- Open: the details in part B of [docs/CHECKLIST.md](docs/CHECKLIST.md), and playing it through.
 
-### Phase 5 – menus and saving (L) – started
+### Phase 5 – menus and saving (L) – done for disc 1
 - Done: inventory on the lower screen, equip / check (with the item pictures) / combine;
   saving at the typewriters with ink ribbons (12 slots on the SD card), loading at the start
   and after dying; the item box (64 slots, shared by all save rooms, kept in the save); the
   documents (`FILES.TIM`, read when found, again with L on the status screen).
 - Done as well: the map (`MAPS.PIX` and the PS1's page and room tables, `tools/map2ds.py`;
-  live on the lower screen during play, START for the inventory, Y switches; visited rooms
+  always on the upper screen, START for the inventory, Y the next floor; visited rooms
   are kept in the save); B skips door animations.
-- Open: options, ending and ranking. (The title screen with NEW GAME / LOAD GAME is done.)
+- The title screen, NORMAL / EASY, the options, the ending with the rank, the rewards and the
+  clear data for Leon's other scenario.
 
 ### Phase 6 – sound (L) – done for disc 1
 - Room sound effects, enemy voices, footsteps, weapon sounds, music sequencer, voice clips.
 - Open: the remaining one-off sounds (e.g. the PS1's death sound effect).
 
-### Phase 7 – movies (L) – started
+### Phase 7 – movies (L) – done for disc 1
 - Done: player and converter (`tools/str2ds.py`, `source/movie.c`, paced by a tick clock); the
   opening; every in-game movie of disc 1 at its `movie_on` (movie table `0x8009a578`),
   including the ending.
@@ -94,8 +96,8 @@ Disc 2 (Claire) has the same structure.
 
 ### Phase 8 – all scenarios (M)
 - Disc 2 (Claire) through the same pipeline.
-- Scenarios A/B, the zapping system.
-- Optional: 4th Survivor, Tofu, extra costumes.
+- Scenarios A/B (Leon's are there) with the clear data between the discs, the zapping system.
+- 4th Survivor, Tofu (both are there, on disc 1), extra costumes.
 
 ### Phase 9 – polish (M)
 - Performance and loading times, bugs, real hardware (flashcart), the ripple effect of the

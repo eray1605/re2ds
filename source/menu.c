@@ -1,8 +1,9 @@
 // re2ds - status screen (see menu.h).
 //
-// The lower screen is an 8 bpp bitmap (BG3 of the sub engine in VRAM H + I,
-// exactly 256 x 192) in the palette of the PS1 item icons; a RAM copy is
-// drawn in and sent over when it changed. Text uses libnds' 8 x 8 console font.
+// The game and the menus are on the lower screen (the main engine), the map on the upper one (the
+// sub engine: BG3, an 8 bpp bitmap in VRAM H + I, exactly 256 x 192). A menu is drawn into a RAM
+// copy, in the palette of the PS1 item icons, and sent over the room's picture when it changed
+// (game_lower_menu, main.c). Text uses libnds' 8 x 8 console font.
 #include <nds.h>
 #include <stdio.h>
 #include <string.h>
@@ -24,7 +25,8 @@ static const char *const cmd_names[NUM_CMDS] = { "EQUIP", "USE", "CHECK", "COMBI
 extern const u8 default_font_bin[];
 
 static uint8_t fb[256 * 192];
-static int dirty, bg = -1, debug_mode;
+static int dirty, bg = -1, debug_mode; // bg: the upper screen's bitmap
+static int upper_dirty;                // the map has to be drawn again
 static uint32_t last_inv;
 static uint8_t *data;
 static const uint8_t *ui;              // ui colour indices
@@ -32,8 +34,6 @@ static const uint8_t *icons;
 static const uint16_t *name_offs;
 static const uint8_t *portrait;
 static int portrait_w, portrait_h;
-static u16 *pause_gfx[2];
-static int pause_shown = -1;
 static const char *names;
 static int num_icons, num_names;
 static int focus, sel, row;            // row 0 = slots, 1 = commands
@@ -59,7 +59,9 @@ static int picture;                    // item whose picture covers the slots (0
 // blip, 8 the long reload click (assignment by ear, not traced to the calls).
 enum { SND_CURSOR = 4, SND_SELECT = 5, SND_BACK = 6, SND_NO = 7, SND_RELOAD = 8 };
 void game_menu_sound(int sound);
+void game_lower_menu(int on);        // main.c: the lower screen is the menus' / the game's again
 void game_player_heal(int item, int amount); // main.c: HP up, to the maximum
+int game_player_max_hp(void);                // ... which it is
 void game_item_use(int item);        // main.c: USEd at an item AOT (variable 2)
 
 static int col(int c) { return ui ? ui[c] : (c == C_WHITE ? 255 : 0); }
@@ -167,15 +169,39 @@ const char *item_name(int item)
     return names + name_offs[item - 1];
 }
 
+#define LARGE_RIGHT 0x56        // from a large weapon's icon to the one of its right half
+static int shows_count(int item) { return item >= 0x02 && item <= 0x1F; } // 0x800a1dec, byte 2 is not 4
+
+// The number at an item (FUN_8006e4d8): with a % where its byte 2 there has bit 7 (exactly the ones with
+// 100 at most); the infinity sign for 0xFF, and for the gatling gun, endless in every game (0x800cc2c8)
+static const char *count_text(int item, int count)
+{
+    static char n[8];
+    if (count == ENDLESS || item == 0x12)
+        return "\xEC";
+    snprintf(n, sizeof(n), item_max(item) == 100 ? "%d%%" : "%d", count);
+    return n;
+}
+
 static int is_weapon(int item) { return item >= 0x01 && item <= 0x13; }
 
 // Leon's own item, in a box of its own (the PS1's slot 10, 0x800cc660): the
-// status screen puts the lighter there while flag 3:0xa2 is set (0x80063fd8)
+// status screen puts the lighter there while flag 3:0xa2 is set (0x80063fd8);
+// Ada's is the film (table 0x800a139c), Hunk's and To-fu's the G-virus (0x800a12b4)
 #define SEL_SPECIAL INV_SLOTS
 #define ITEM_LIGHTER 0x2F
+#define ITEM_FILM 0x57
+#define ITEM_G_VIRUS 0x52
 static InvSlot special_slot;
 
-static int special_item(void) { return flag_get(3, 0xA2) ? ITEM_LIGHTER : 0; }
+static int special_item(void)
+{
+    if (game_player_type() == PLAYER_ADA)
+        return ITEM_FILM;
+    if (game_player_type() == PLAYER_HUNK || game_player_type() == PLAYER_TOFU)
+        return ITEM_G_VIRUS;
+    return flag_get(3, 0xA2) ? ITEM_LIGHTER : 0;
+}
 
 static InvSlot *slot_at(int i)
 {
@@ -187,35 +213,66 @@ static InvSlot *slot_at(int i)
     return &inventory[i];
 }
 
+// two rows: of four, of five with the side pack
 static void slot_pos(int i, int *x, int *y)
 {
+    int cols = inventory_slots() / 2;
     if (i == SEL_SPECIAL) {
         *x = 146;
         *y = 4;
         return;
     }
-    *x = 8 + (i % 4) * 62;
-    *y = 56 + (i / 4) * 40;
+    *x = cols > 4 ? 4 + (i % cols) * 50 : 8 + (i % cols) * 62;
+    *y = 56 + (i / cols) * 40;
+}
+
+// A slot's frame and picture; a large weapon's two halves beside each other are one box, drawn with
+// the left one, its picture in the middle.
+static void slot_box(int i, int x, int y, int h, int next_x, int next_y, int c)
+{
+    const InvSlot *s = slot_at(i);
+    int half = i == SEL_SPECIAL ? 0 : inventory_half(i), w = 48, count = s->count;
+    int top = h < 36 ? 1 : 3;
+    if (half == 1 && next_y == y) {
+        w = next_x + 48 - x;
+        fill(x, y, w, h, C_BLACK);
+        icon(x + (w - 2 * ICON_W) / 2, y + top, s->item);
+        icon(x + w / 2, y + top, s->item + LARGE_RIGHT);
+    } else {
+        fill(x, y, 48, h, C_BLACK);
+        if (s->item)
+            icon(x + 4, y + top, half == 2 ? s->item + LARGE_RIGHT : s->item);
+    }
+    frame(x, y, w, h, c);
+    if (half == 2)
+        count = inventory[i - 1].count;
+    if (shows_count(s->item) && !(half == 1 && w == 48)) { // over two rows: with the right half
+        const char *n = count_text(s->item, count);
+        text(x + w - 2 - 8 * (int)strlen(n), y + h - 9, n, C_WHITE);
+    }
+}
+
+// is this slot drawn with the one on its left?
+static int joined(int i, void (*pos)(int, int *, int *))
+{
+    int x, y, left_y;
+    if (i == SEL_SPECIAL || inventory_half(i) != 2)
+        return 0;
+    pos(i - 1, &x, &left_y);
+    pos(i, &x, &y);
+    return y == left_y;
 }
 
 static void draw_slot(int i)
 {
-    int x, y;
+    int x, y, nx = 0, ny = -1, own = inventory_left(i);
+    if (joined(i, slot_pos))
+        return;
     slot_pos(i, &x, &y);
-    const InvSlot *s = slot_at(i);
-    int c = focus && row == 0 && sel == i ? C_YELLOW : i == combine_from ? C_RED
-          : i == inventory_equipped ? C_GREEN : C_DARK;
-    fill(x, y, 48, 36, C_BLACK);
-    frame(x, y, 48, 36, c);
-    if (s->item) {
-        icon(x + 4, y + 3, s->item);
-        int item = s->item;
-        if (item >= 0x02 && item <= 0x1E) { // guns, ammunition, ink ribbons (not the knife, herbs)
-            char n[8];
-            snprintf(n, sizeof(n), "%d", s->count);
-            text(x + 46 - 8 * (int)strlen(n), y + 27, n, C_WHITE);
-        }
-    }
+    if (i + 1 < inventory_slots())
+        slot_pos(i + 1, &nx, &ny);
+    slot_box(i, x, y, 36, nx, ny, focus && row == 0 && inventory_left(sel) == own ? C_YELLOW : own == combine_from ? C_RED
+                                  : own == inventory_equipped ? C_GREEN : C_DARK);
 }
 
 static void draw_commands(void)
@@ -294,8 +351,23 @@ static void draw_portrait(void)
     frame(2, 2, portrait_w + 4, portrait_h + 4, C_GREY);
     if (!portrait)
         return;
+    int who = game_player_type(), n = who == PLAYER_ADA ? 1 : who == PLAYER_HUNK ? 2 : who == PLAYER_TOFU ? 3 : 0;
+    const uint8_t *from = portrait + n * portrait_w * portrait_h;
     for (int j = 0; j < portrait_h; j++)
-        memcpy(fb + (4 + j) * 256 + 4, portrait + j * portrait_w, portrait_w);
+        memcpy(fb + (4 + j) * 256 + 4, from + j * portrait_w, portrait_w);
+}
+
+// a large weapon's two halves in the width of one: 48 x 18
+static void icon_small(int x, int y, int item)
+{
+    if (!icons || item + LARGE_RIGHT >= num_icons)
+        return;
+    for (int j = 0; j < 18; j++)
+        for (int i = 0; i < 48; i++) {
+            int u = i * 5 / 3, v = j * 5 / 3;
+            fb[(y + j) * 256 + x + i] = icons[(item + (u >= ICON_W ? LARGE_RIGHT : 0)) * ICON_W * ICON_H +
+                                              v * ICON_W + u % ICON_W];
+        }
 }
 
 static void draw_weapon(void)
@@ -304,10 +376,12 @@ static void draw_weapon(void)
     frame(200, 2, 52, 40, C_GREY);
     if (inventory_equipped >= 0 && inventory[inventory_equipped].item) {
         int item = inventory[inventory_equipped].item;
-        icon(206, 7, item);
+        if (item_large(item))
+            icon_small(202, 12, item);
+        else
+            icon(206, 7, item);
         if (item != 0x01) {
-            char n[16];
-            snprintf(n, sizeof(n), "%d", inventory[inventory_equipped].count);
+            const char *n = count_text(item, inventory[inventory_equipped].count);
             text(250 - 8 * (int)strlen(n), 44, n, C_GREEN);
         }
     } else {
@@ -346,7 +420,7 @@ static void redraw(int hp)
     draw_portrait();
     draw_condition(hp);
     draw_weapon();
-    for (int i = 0; i < INV_SLOTS; i++)
+    for (int i = 0; i < inventory_slots(); i++)
         draw_slot(i);
     if (special_item())
         draw_slot(SEL_SPECIAL);
@@ -369,70 +443,34 @@ static void show_screen(void)
     vramSetBankH(VRAM_H_SUB_BG);
     vramSetBankI(VRAM_I_SUB_BG_0x06208000);
     bg = bgInitSub(3, BgType_Bmp8, BgSize_B8_256x256, 0, 0);
-    if (data)
-        memcpy(BG_PALETTE_SUB, data + 20, 512);
-    last_hp = -9999;
+    menu_upper_clear();
 }
 
-// "PAUSE" on the upper screen: two 64 x 32 sprites (VRAM F), 2x font with a
-// black outline
-static void pause_init(void)
+// The RAM copy to the lower screen, in the menu's colours
+static void flush(void)
 {
-    static uint8_t buf[32][128];
-    vramSetBankF(VRAM_F_MAIN_SPRITE);
-    oamInit(&oamMain, SpriteMapping_1D_32, false);
-    SPRITE_PALETTE[1] = RGB15(31, 31, 31);
-    SPRITE_PALETTE[2] = RGB15(0, 0, 0);
-    const char *word = "PAUSE";
-    int x0 = (128 - 16 * 5) / 2;
-    for (int pass = 0; pass < 2; pass++) // outline first, then the letters
-        for (int k = 0; word[k]; k++) {
-            const u8 *g = default_font_bin + (uint8_t)word[k] * 8;
-            for (int j = 0; j < 8; j++)
-                for (int i = 0; i < 8; i++) {
-                    if (!(g[j] >> i & 1))
-                        continue;
-                    for (int dy = 0; dy < 2; dy++)
-                        for (int dx = 0; dx < 2; dx++) {
-                            int x = x0 + k * 16 + i * 2 + dx, y = 8 + j * 2 + dy;
-                            if (pass == 1) {
-                                buf[y][x] = 1;
-                                continue;
-                            }
-                            for (int oy = -1; oy <= 1; oy++)
-                                for (int ox = -1; ox <= 1; ox++)
-                                    buf[y + oy][x + ox] = 2;
-                        }
-                }
-        }
-    for (int sp = 0; sp < 2; sp++) {
-        pause_gfx[sp] = oamAllocateGfx(&oamMain, SpriteSize_64x32, SpriteColorFormat_16Color);
-        static uint8_t tiles[64 * 32 / 2];
-        for (int ty = 0; ty < 4; ty++)
-            for (int tx = 0; tx < 8; tx++)
-                for (int r = 0; r < 8; r++)
-                    for (int c = 0; c < 8; c += 2) {
-                        int x = sp * 64 + tx * 8 + c, y = ty * 8 + r;
-                        tiles[(ty * 8 + tx) * 32 + r * 4 + c / 2] = buf[y][x] | buf[y][x + 1] << 4;
-                    }
-        dmaCopy(tiles, pause_gfx[sp], sizeof(tiles));
-    }
-}
-
-static void pause_show(int on)
-{
-    if (on == pause_shown || !pause_gfx[0])
+    if (!dirty)
         return;
-    pause_shown = on;
-    for (int sp = 0; sp < 2; sp++)
-        oamSet(&oamMain, sp, 64 + sp * 64, 80, 0, 0, SpriteSize_64x32, SpriteColorFormat_16Color,
-               pause_gfx[sp], -1, false, !on, false, false, false);
-    oamUpdate(&oamMain);
+    dirty = 0;
+    game_lower_menu(1);
+    if (data)
+        memcpy(BG_PALETTE, data + 20, 512);
+    DC_FlushRange(fb, sizeof(fb));
+    dmaCopy(fb, BG_GFX, sizeof(fb));
+}
+
+// A menu over the game is done: the room again, unless the status screen is open under it
+static void menu_closed(void)
+{
+    last_hp = -9999;
+    if (!focus && !picture)
+        game_lower_menu(0);
 }
 
 void menu_init(void)
 {
-    pause_init();
+    vramSetBankF(VRAM_F_MAIN_SPRITE); // the messages (msgtop.c)
+    oamInit(&oamMain, SpriteMapping_1D_32, false);
     msgtop_init();
     uint32_t size;
     data = asset_load("nitro:/menu/items.bin", &size);
@@ -445,7 +483,7 @@ void menu_init(void)
         portrait_w = p[0];
         portrait_h = p[1];
         portrait = (const uint8_t *)(p + 2);
-        name_offs = (const uint16_t *)(portrait + portrait_w * portrait_h);
+        name_offs = (const uint16_t *)(portrait + 4 * portrait_w * portrait_h); // Leon's, Ada's, Hunk's, To-fu's
         names = (const char *)(name_offs + num_names);
     }
     FILE *pf = fopen("nitro:/menu/pictures.bin", "rb");
@@ -513,8 +551,7 @@ static void draw_message(void)
         }
         msg_choice = 1;
     }
-    // The page is shown on the upper screen only, as the PS1 shows it
-    // (msgtop.c); the lower screen stays as it is (the map or the status).
+    // The page is sprites over the game's screen, as the PS1 shows it (msgtop.c).
     msgtop_show(msg_page, end, msg_choice, msg_answer);
     if (msg_rest)
         while (*msg_rest == ' ' || *msg_rest == '\n')
@@ -545,7 +582,6 @@ int menu_choose(const char *title, const char *const *lines, int count, int star
                 void (*frame_fn)(void))
 {
     int sel = start < 0 || start >= count ? 0 : start, answer = -2;
-    pause_show(0);
     draw_choice(title, lines, count, sel);
     while (answer == -2) {
         scanKeys();
@@ -575,20 +611,17 @@ int menu_choose(const char *title, const char *const *lines, int count, int star
         else if (answer == -1)
             game_menu_sound(SND_BACK);
         draw_choice(title, lines, count, sel);
-        if (dirty && bg >= 0) {
-            DC_FlushRange(fb, sizeof(fb));
-            dmaCopy(fb, bgGetGfxPtr(bg), sizeof(fb));
-            dirty = 0;
-        }
+        flush();
         frame_fn();
     }
-    last_hp = -9999; // the status screen again
+    menu_closed();
     return answer;
 }
 
 // ---------------------------------------------------------------- item box
-// Left Leon's 8 slots (2 x 4), right the box as a scrolling list. A picks an
-// item (red), A on another slot swaps the two; B drops the pick or closes.
+// Left Leon's slots (2 x 4, 2 x 5 with the side pack), right the box as a scrolling list. A picks an
+// item (red), A on another slot swaps the two (inventory_exchange: ammunition fills up, the
+// slots close up); B drops the pick or closes.
 #define BOX_INV_X 4
 #define BOX_INV_Y 16
 #define BOX_LIST_X 112
@@ -596,33 +629,32 @@ int menu_choose(const char *title, const char *const *lines, int count, int star
 #define BOX_ROW_H 12
 #define BOX_ROWS 13
 
-static int shows_count(int item) { return item >= 0x02 && item <= 0x1E; }
+// five rows are lower, to end above the item's name
+static int box_inv_h(void) { return inventory_slots() > INV_PLAIN ? 32 : 36; }
 
 static void box_inv_pos(int i, int *x, int *y)
 {
     *x = BOX_INV_X + (i % 2) * 52;
-    *y = BOX_INV_Y + (i / 2) * 40;
+    *y = BOX_INV_Y + (i / 2) * (box_inv_h() + (inventory_slots() > INV_PLAIN ? 1 : 4));
 }
+
+static const char *box_note;             // instead of the item's name
 
 static void draw_item_box(const InvSlot *box, int box_slots, int side, int inv_sel, int box_sel, int top,
                           int pick_side, int pick)
 {
     memset(fb, col(C_BLACK), sizeof(fb));
     text(4, 4, "ITEM BOX", C_WHITE);
-    for (int i = 0; i < INV_SLOTS; i++) {
-        int x, y;
+    for (int i = 0; i < inventory_slots(); i++) {
+        int x, y, nx = 0, ny = -1, own = inventory_left(i);
+        if (joined(i, box_inv_pos))
+            continue;
         box_inv_pos(i, &x, &y);
-        int c = side == 0 && inv_sel == i ? C_YELLOW : pick_side == 0 && pick == i ? C_RED
-              : i == inventory_equipped ? C_GREEN : C_DARK;
-        frame(x, y, 48, 36, c);
-        if (inventory[i].item) {
-            icon(x + 4, y + 3, inventory[i].item);
-            if (shows_count(inventory[i].item)) {
-                char n[8];
-                snprintf(n, sizeof(n), "%d", inventory[i].count);
-                text(x + 46 - 8 * (int)strlen(n), y + 27, n, C_WHITE);
-            }
-        }
+        if (i + 1 < inventory_slots())
+            box_inv_pos(i + 1, &nx, &ny);
+        slot_box(i, x, y, box_inv_h(), nx, ny,
+                 side == 0 && inventory_left(inv_sel) == own ? C_YELLOW : pick_side == 0 && pick == own ? C_RED
+                 : own == inventory_equipped ? C_GREEN : C_DARK);
     }
     frame(BOX_LIST_X - 4, BOX_LIST_Y - 4, 252 - BOX_LIST_X + 8, BOX_ROWS * BOX_ROW_H + 6, C_GREY);
     for (int r = 0; r < BOX_ROWS && top + r < box_slots; r++) {
@@ -630,12 +662,12 @@ static void draw_item_box(const InvSlot *box, int box_slots, int side, int inv_s
         int c = side == 1 && box_sel == i ? C_YELLOW : pick_side == 1 && pick == i ? C_RED : -1;
         if (c >= 0)
             frame(BOX_LIST_X - 2, y - 2, 252 - BOX_LIST_X + 4, BOX_ROW_H, c);
-        char line[20];
+        char line[24];
         if (box[i].item) {
             char name[14];
             snprintf(name, sizeof(name), "%s", item_name(box[i].item));
             if (shows_count(box[i].item))
-                snprintf(line, sizeof(line), "%-13s%3d", name, box[i].count);
+                snprintf(line, sizeof(line), "%-13s%3s", name, count_text(box[i].item, box[i].count));
             else
                 snprintf(line, sizeof(line), "%s", name);
         } else {
@@ -650,40 +682,42 @@ static void draw_item_box(const InvSlot *box, int box_slots, int side, int inv_s
         text(244, BOX_LIST_Y + BOX_ROWS * BOX_ROW_H, "v", C_LIGHT);
     // the full name of the slot under the cursor
     const InvSlot *cur = side == 0 ? &inventory[inv_sel] : &box[box_sel];
-    if (cur->item)
-        text(4, 182, item_name(cur->item), C_LIGHT);
+    if (box_note || cur->item)
+        text(4, 182, box_note ? box_note : item_name(cur->item), C_LIGHT);
     dirty = 1;
 }
 
 void menu_item_box(InvSlot *box, int box_slots, void (*frame_fn)(void))
 {
     int side = 0, inv_sel = 0, box_sel = 0, top = 0, pick_side = -1, pick = -1, done = 0;
-    pause_show(0);
+    const int slots = inventory_slots();
     while (!done) {
         scanKeys();
         uint32_t down = keysDown();
         int moved = 0, act = 0;
+        if (down)
+            box_note = NULL;
         if (down & (KEY_LEFT | KEY_RIGHT)) {
-            if (side == 0 && (down & KEY_RIGHT) && inv_sel % 2 == 0)
+            if (side == 0 && (down & KEY_RIGHT) && inv_sel % 2 == 0 && inventory_half(inv_sel) != 1)
                 inv_sel++;
             else if (side == 0 && (down & KEY_RIGHT))
                 side = 1;
             else if (side == 1 && (down & KEY_LEFT))
                 side = 0;
-            else if (side == 0 && (down & KEY_LEFT) && inv_sel % 2 == 1)
+            else if (side == 0 && (down & KEY_LEFT) && inv_sel % 2 == 1 && inventory_half(inv_sel) != 2)
                 inv_sel--;
             moved = 1;
         }
         if (down & KEY_UP) {
             if (side == 0)
-                inv_sel = (inv_sel + INV_SLOTS - 2) % INV_SLOTS;
+                inv_sel = (inv_sel + slots - 2) % slots;
             else
                 box_sel = (box_sel + box_slots - 1) % box_slots;
             moved = 1;
         }
         if (down & KEY_DOWN) {
             if (side == 0)
-                inv_sel = (inv_sel + 2) % INV_SLOTS;
+                inv_sel = (inv_sel + 2) % slots;
             else
                 box_sel = (box_sel + 1) % box_slots;
             moved = 1;
@@ -691,10 +725,10 @@ void menu_item_box(InvSlot *box, int box_slots, void (*frame_fn)(void))
         if (down & KEY_TOUCH) {
             touchPosition t;
             touchRead(&t);
-            for (int i = 0; i < INV_SLOTS; i++) {
+            for (int i = 0; i < slots; i++) {
                 int x, y;
                 box_inv_pos(i, &x, &y);
-                if (t.px >= x && t.px < x + 48 && t.py >= y && t.py < y + 36) {
+                if (t.px >= x && t.px < x + 48 && t.py >= y && t.py < y + box_inv_h()) {
                     side = 0;
                     inv_sel = i;
                     act = 1;
@@ -714,7 +748,7 @@ void menu_item_box(InvSlot *box, int box_slots, void (*frame_fn)(void))
         if (down & KEY_A)
             act = 1;
         if (act) {
-            int cur = side == 0 ? inv_sel : box_sel;
+            int cur = side == 0 ? inventory_left(inv_sel) : box_sel;
             if (pick < 0) {
                 const InvSlot *s = side == 0 ? &inventory[cur] : &box[cur];
                 if (s->item) {
@@ -728,17 +762,28 @@ void menu_item_box(InvSlot *box, int box_slots, void (*frame_fn)(void))
                 pick = pick_side = -1; // the same slot again: drop the pick
                 game_menu_sound(SND_BACK);
             } else {
-                InvSlot *a = pick_side == 0 ? &inventory[pick] : &box[pick];
-                InvSlot *b = side == 0 ? &inventory[cur] : &box[cur];
-                InvSlot tmp = *a;
-                *a = *b;
-                *b = tmp;
-                // the weapon in hand went into the box: nothing equipped
-                if (inventory_equipped >= 0 &&
-                    ((pick_side == 0 && pick == inventory_equipped) || (side == 0 && cur == inventory_equipped)))
-                    inventory_equipped = -1;
+                int ok = 1;
+                if (pick_side != side) {
+                    ok = inventory_exchange(side == 0 ? cur : pick, &box[side == 0 ? pick : cur]);
+                    if (!ok) // 0x80098c71 for a large weapon, 0x80098c1e
+                        box_note = item_large(box[side == 0 ? pick : cur].item) ? "You need two item spaces."
+                                                                               : "You can't carry any more.";
+                } else if (side == 0) { // the large weapons stay in front
+                    InvSlot *a = &inventory[pick], *b = &inventory[cur], tmp = *a;
+                    ok = b->item && !item_large(a->item) && !item_large(b->item);
+                    if (ok) {
+                        *a = *b;
+                        *b = tmp;
+                        inventory_equipped = inventory_equipped == pick ? cur
+                                           : inventory_equipped == cur ? pick : inventory_equipped;
+                    }
+                } else {
+                    InvSlot tmp = box[pick];
+                    box[pick] = box[cur];
+                    box[cur] = tmp;
+                }
                 pick = pick_side = -1;
-                game_menu_sound(SND_SELECT);
+                game_menu_sound(ok ? SND_SELECT : SND_NO);
             }
         } else if (down & KEY_B) {
             if (pick >= 0) {
@@ -751,19 +796,30 @@ void menu_item_box(InvSlot *box, int box_slots, void (*frame_fn)(void))
             game_menu_sound(SND_CURSOR);
         }
         draw_item_box(box, box_slots, side, inv_sel, box_sel, top, pick_side, pick);
-        if (dirty && bg >= 0) {
-            DC_FlushRange(fb, sizeof(fb));
-            dmaCopy(fb, bgGetGfxPtr(bg), sizeof(fb));
-            dirty = 0;
-        }
+        flush();
         frame_fn();
     }
     last_inv = ~0u;
-    last_hp = -9999; // the status screen again
+    menu_closed();
 }
 
 void menu_overlay(const uint8_t *pixels, const uint16_t *palette)
 {
+    game_lower_menu(1);
+    if (palette)
+        memcpy(BG_PALETTE, palette, 512);
+    if (pixels) {
+        DC_FlushRange(pixels, 256 * 192);
+        dmaCopy(pixels, BG_GFX, 256 * 192);
+    }
+}
+
+void menu_overlay_end(void) { menu_closed(); }
+
+void menu_upper(const uint8_t *pixels, const uint16_t *palette)
+{
+    if (debug_mode)
+        return;
     if (palette)
         memcpy(BG_PALETTE_SUB, palette, 512);
     if (pixels) {
@@ -772,11 +828,12 @@ void menu_overlay(const uint8_t *pixels, const uint16_t *palette)
     }
 }
 
-void menu_overlay_end(void)
+void menu_upper_clear(void)
 {
-    if (data)
-        memcpy(BG_PALETTE_SUB, data + 20, 512);
-    last_hp = -9999; // the status screen again
+    BG_PALETTE_SUB[0] = 0;
+    if (bg >= 0)
+        dmaFillWords(0, bgGetGfxPtr(bg), 256 * 192);
+    upper_dirty = 1;
 }
 
 void menu_picture(int item)
@@ -795,17 +852,15 @@ void menu_focus(int on)
 int menu_has_focus(void) { return focus; }
 
 // ------------------------------------------------------------ subtitles
-// A box over the bottom of the lower screen, drawn with palette entries 240
-// (white) and 255 (black): the status screen's palette has them so, the map's
-// (main.c) and the movies' blank screen set them.
+// A box over the bottom of the upper screen, drawn with palette entries 240 (white) and 255
+// (black): the map's palette (main.c) and the movies' blank screen set them.
 #define SUB_Y 148
 #define SUB_H 44
 #define SUB_WHITE 240
 #define SUB_BLACK 255
 static uint8_t sub_fb[256 * SUB_H] __attribute__((aligned(32)));
 static const char *sub_shown;
-static int sub_blank;           // a movie: the lower screen is black but for the subtitles
-static int lower_dirty;
+static int sub_blank;           // a movie: the upper screen is black but for the subtitles
 
 static void sub_render(const char *s)
 {
@@ -833,31 +888,23 @@ static void sub_render(const char *s)
     }
 }
 
-int menu_lower_map(void);
-
 void menu_subtitle(const char *t)
 {
-    if (debug_mode || message || focus || picture)
-        t = NULL; // the menu's own box or screen
+    if (debug_mode)
+        t = NULL;
     if (t != sub_shown) {
         if (t) {
             sub_render(t);
-        } else if (bg >= 0) { // gone: the screen under it is drawn again
+        } else if (bg >= 0) { // gone: the map under it is drawn again
             dmaFillWords(0xFFFFFFFF, (uint8_t *)bgGetGfxPtr(bg) + SUB_Y * 256, sizeof(sub_fb));
-            last_hp = -9999;
-            lower_dirty = 1;
+            upper_dirty = 1;
         }
         sub_shown = t;
     }
     if (!t || bg < 0)
         return;
-    if (!sub_blank && !menu_lower_map()) { // the status screen: into its picture
-        memcpy(fb + SUB_Y * 256, sub_fb, sizeof(sub_fb));
-        dirty = 1;
-    } else {
-        DC_FlushRange(sub_fb, sizeof(sub_fb));
-        dmaCopy(sub_fb, (uint8_t *)bgGetGfxPtr(bg) + SUB_Y * 256, sizeof(sub_fb));
-    }
+    DC_FlushRange(sub_fb, sizeof(sub_fb));
+    dmaCopy(sub_fb, (uint8_t *)bgGetGfxPtr(bg) + SUB_Y * 256, sizeof(sub_fb));
 }
 
 void menu_subtitle_blank(int on)
@@ -870,25 +917,16 @@ void menu_subtitle_blank(int on)
     }
     if (!on) {
         menu_subtitle(NULL);
-        menu_overlay_end();
-        dirty = 1;
-        lower_dirty = 1;
+        upper_dirty = 1;
     }
 }
 
-int menu_lower_dirty(void)
+int menu_upper_dirty(void)
 {
-    int d = lower_dirty;
-    lower_dirty = 0;
+    int d = upper_dirty;
+    upper_dirty = 0;
     return d;
 }
-
-static int lower_status;        // Y: the status screen during play instead of the map
-static int status_shown;        // the status screen is on the lower screen
-
-int menu_lower_map(void) { return !debug_mode && !focus && !picture && !lower_status; }
-
-void menu_lower_toggle(void) { lower_status = !lower_status; }
 
 static void set_info(int slot)
 {
@@ -903,14 +941,14 @@ static void set_info(int slot)
 #define ITEM_GREEN 0x26
 #define ITEM_RED 0x27
 #define ITEM_BLUE 0x28
-static const struct { uint8_t weapon, ammo, capacity; } loads[] = {
-    { 0x02, 0x14, 18 }, { 0x03, 0x14, 13 }, { 0x04, 0x14, 18 },   // hand guns
-    { 0x05, 0x16, 8 }, { 0x06, 0x16, 8 },                         // magnums
-    { 0x07, 0x15, 5 }, { 0x08, 0x15, 7 },                         // shotguns
-    { 0x09, 0x18, 6 }, { 0x0A, 0x19, 6 }, { 0x0B, 0x1A, 6 },      // grenade launcher
-    { 0x0C, 0x1D, 18 }, { 0x0E, 0x1C, 100 }, { 0x0F, 0x1B, 100 }, { 0x10, 0x17, 100 },
+static const struct { uint8_t weapon, ammo; } loads[] = { // item_max: how many
+    { 0x02, 0x14 }, { 0x03, 0x14 }, { 0x04, 0x14 }, { 0x0D, 0x14 },   // hand guns
+    { 0x05, 0x16 }, { 0x06, 0x16 },                                   // magnums
+    { 0x07, 0x15 }, { 0x08, 0x15 },                                   // shotguns
+    { 0x09, 0x18 }, { 0x0A, 0x19 }, { 0x0B, 0x1A },                   // grenade launcher
+    { 0x0C, 0x1D }, { 0x0E, 0x1C }, { 0x0F, 0x1B }, { 0x10, 0x17 },
 };
-// a weapon + its parts: the custom weapon, the rounds in it kept (the
+// a weapon + its parts: the custom weapon with a full magazine (0x80066824 case 4; the
 // combine table 0x800a1cb8, operation 4: 20 04 04 00, 21 04 06 01, 22 04 08 02)
 static const struct { uint8_t weapon, part, result; } upgrades[] = {
     { 0x02, 0x20, 0x04 }, { 0x05, 0x21, 0x06 }, { 0x07, 0x22, 0x08 },
@@ -923,7 +961,7 @@ static const uint8_t mixes[][3] = {
 };
 
 // the ammunition slot for the weapon in hand, -1 if none (FUN_80065708)
-static int spare_ammo(int *capacity)
+static int spare_ammo(void)
 {
     if (inventory_equipped < 0)
         return -1;
@@ -931,29 +969,26 @@ static int spare_ammo(int *capacity)
     for (unsigned i = 0; i < sizeof(loads) / sizeof(loads[0]); i++) {
         if (loads[i].weapon != weapon)
             continue;
-        for (int s = 0; s < INV_SLOTS; s++)
-            if (inventory[s].item == loads[i].ammo && inventory[s].count) {
-                *capacity = loads[i].capacity;
+        for (int s = 0; s < inventory_slots(); s++)
+            if (inventory[s].item == loads[i].ammo && inventory[s].count)
                 return s;
-            }
     }
     return -1;
 }
 
 int inventory_spare_ammo(void)
 {
-    int capacity;
-    return spare_ammo(&capacity) >= 0;
+    return spare_ammo() >= 0;
 }
 
 // FUN_80065780: fills the weapon in hand from its ammunition
 void inventory_reload(void)
 {
-    int capacity, s = spare_ammo(&capacity);
+    int s = spare_ammo();
     if (s < 0)
         return;
     InvSlot *w = &inventory[inventory_equipped], *m = &inventory[s];
-    int take = capacity - w->count;
+    int take = item_max(w->item) - w->count;
     if (take > m->count)
         take = m->count;
     if (take <= 0)
@@ -961,9 +996,11 @@ void inventory_reload(void)
     w->count += take;
     m->count -= take;
     if (!m->count)
-        m->item = 0;
+        inventory_clear(s);
 }
 
+// The first item chosen, then the second (0x80066824): what comes of it is in the first one's slot;
+// the caller closes the gap.
 static int combine(int a, int b)
 {
     if (a == SEL_SPECIAL || b == SEL_SPECIAL) {
@@ -978,7 +1015,7 @@ static int combine(int a, int b)
         InvSlot *m = w == x ? y : x;
         if (!w || m->item != loads[i].ammo)
             continue;
-        int take = loads[i].capacity - w->count;
+        int take = item_max(w->item) - w->count;
         if (take <= 0) {
             snprintf(info, sizeof(info), "%s is fully loaded.", item_name(w->item));
             return 0;
@@ -993,11 +1030,11 @@ static int combine(int a, int b)
         game_menu_sound(SND_RELOAD);
         return 1;
     }
-    // two of the same ammunition (table 0x800a1cb8: 14 05 14 ff, 15 05 15 ff ...): one stack
-    if (x->item == y->item && x->item >= 0x14 && x->item <= 0x1D && x->item != 0x1E) {
-        int sum = x->count + y->count;
-        x->count = (uint8_t)(sum > 255 ? 255 : sum);
-        y->count = (uint8_t)(sum > 255 ? sum - 255 : 0);
+    // two stacks of the same (table 0x800a1cb8: 14 05 14 ff, 15 05 15 ff ... 1e 05 1e ff): the first is filled up
+    if (x->item == y->item && x->item >= 0x14 && x->item <= 0x1E) {
+        int most = item_max(x->item), sum = x->count + y->count;
+        x->count = (uint8_t)(sum > most ? most : sum);
+        y->count = (uint8_t)(sum > most ? sum - most : 0);
         if (!y->count)
             y->item = 0;
         snprintf(info, sizeof(info), "%s combined.", item_name(x->item));
@@ -1005,16 +1042,16 @@ static int combine(int a, int b)
         return 1;
     }
     for (unsigned i = 0; i < sizeof(upgrades) / sizeof(upgrades[0]); i++) {
-        InvSlot *w = x->item == upgrades[i].weapon ? x : y->item == upgrades[i].weapon ? y : NULL;
-        InvSlot *p = w == x ? y : x;
-        if (!w || p->item != upgrades[i].part)
+        if (!((x->item == upgrades[i].weapon && y->item == upgrades[i].part) ||
+              (y->item == upgrades[i].weapon && x->item == upgrades[i].part)))
             continue;
-        w->item = upgrades[i].result;
-        p->item = 0;
-        p->count = 0;
-        if (inventory_equipped == (p == x ? a : b))
-            inventory_equipped = -1;
-        snprintf(info, sizeof(info), "%s made.", item_name(w->item));
+        x->item = upgrades[i].result;
+        x->count = (uint8_t)item_max(x->item);
+        y->item = 0;
+        y->count = 0;
+        if (inventory_equipped == b) // in hand it stays
+            inventory_equipped = a;
+        snprintf(info, sizeof(info), "%s made.", item_name(x->item));
         game_menu_sound(SND_RELOAD);
         return 1;
     }
@@ -1063,9 +1100,8 @@ static void use_item(int slot)
         return;
     }
     if (part >= 0) {
-        game_player_heal(item, 200 * part / 4); // PLAYER_HP
-        s->item = 0;
-        s->count = 0;
+        game_player_heal(item, game_player_max_hp() * part / 4);
+        inventory_clear(slot);
         snprintf(info, sizeof(info), "%s used.", item_name(item));
         game_menu_sound(SND_SELECT);
         return;
@@ -1090,8 +1126,9 @@ static void command(int k)
     switch (k) {
     case CMD_EQUIP:
         if (is_weapon(s->item)) {
-            inventory_equipped = inventory_equipped == sel ? -1 : sel;
-            snprintf(info, sizeof(info), inventory_equipped == sel ? "%s equipped." : "%s put away.",
+            int own = inventory_left(sel);
+            inventory_equipped = inventory_equipped == own ? -1 : own;
+            snprintf(info, sizeof(info), inventory_equipped == own ? "%s equipped." : "%s put away.",
                      item_name(s->item));
         } else {
             snprintf(info, sizeof(info), "You cannot equip that.");
@@ -1107,7 +1144,7 @@ static void command(int k)
         menu_picture(s->item);
         break;
     case CMD_COMBINE:
-        combine_from = sel;
+        combine_from = inventory_left(sel);
         snprintf(info, sizeof(info), "Combine %s with what?", item_name(s->item));
         break;
     }
@@ -1117,16 +1154,17 @@ static void command(int k)
 // second item of a COMBINE chosen
 static void combine_with(int slot)
 {
-    if (!combine(combine_from, slot))
+    if (!combine(combine_from, inventory_left(slot)))
         game_menu_sound(SND_NO);
+    inventory_close_gaps();
     combine_from = -1;
 }
 
 static int touched_slot(int tx, int ty)
 {
     for (int i = 0; i <= INV_SLOTS; i++) {
-        if (i == SEL_SPECIAL && !special_item())
-            break;
+        if (i == SEL_SPECIAL ? !special_item() : i >= inventory_slots())
+            continue;
         int x, y;
         slot_pos(i, &x, &y);
         if (tx >= x && tx < x + 48 && ty >= y && ty < y + 36)
@@ -1172,34 +1210,23 @@ int menu_frame(uint32_t down, int hp)
     if (debug_mode)
         return 0;
     int changed = 0;
-    if (menu_lower_map() && message) { // the message is on the upper screen, the map stays
-        if (message_input(down) && message)
-            draw_message();
-        status_shown = 0;
-        pause_show(0);
-        return 1;
-    }
-    if (menu_lower_map()) {
-        // the map is shown: START or a touch below its title opens the inventory
-        touchPosition t = { 0 };
-        if (down & KEY_TOUCH)
-            touchRead(&t);
-        if ((down & KEY_START) || ((down & KEY_TOUCH) && t.py >= 30)) {
-            focus = 1;
-            set_info(sel);
-            game_menu_sound(SND_SELECT);
-            down = 0;
-        } else {
-            status_shown = 0;
-            pause_show(0);
+    if (!focus && !picture) {
+        if (message) { // over the game, as on the PS1
+            if (message_input(down) && message)
+                draw_message();
+            return 1;
+        }
+        // START opens it; 0x80025950, 0x800259dc: not while a script holds the controls (2:7) or
+        // the bars of a scene are down (1:0x1b)
+        if (!(down & KEY_START) || flag_get(2, 7) || flag_get(1, 0x1B)) {
+            game_lower_menu(0); // a script may have closed it (menu_focus)
             return 0;
         }
-    }
-    if (!status_shown) { // back from the map: the status screen's palette and picture
-        if (data)
-            memcpy(BG_PALETTE_SUB, data + 20, 512);
-        status_shown = 1;
-        changed = 1;
+        focus = 1;
+        set_info(sel);
+        game_menu_sound(SND_SELECT);
+        last_hp = -9999;
+        down = 0;
     }
     if (picture && !message && down) { // a CHECK picture stays until the next input
         picture = 0;
@@ -1212,8 +1239,6 @@ int menu_frame(uint32_t down, int hp)
         touchRead(&t);
         int s = touched_slot(t.px, t.py);
         if (s >= 0) {
-            if (!focus)
-                focus = 1;
             row = 0;
             sel = s;
             if (combine_from >= 0) {
@@ -1227,9 +1252,9 @@ int menu_frame(uint32_t down, int hp)
             if (cmd_sel >= 0 && cmd_sel < NUM_CMDS)
                 command(cmd_sel);
         } else if (t.py < 54) {
-            focus = !focus; // tap the top to leave (or enter) the menu
+            focus = 0; // tap the top to leave the menu
             combine_from = -1;
-            game_menu_sound(focus ? SND_SELECT : SND_BACK);
+            game_menu_sound(SND_BACK);
         }
         changed = 1;
     } else if (focus) {
@@ -1246,19 +1271,20 @@ int menu_frame(uint32_t down, int hp)
         if (down & (KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN))
             game_menu_sound(SND_CURSOR);
         if (row == 0) {
-            // the slots in two rows of four, Leon's own item's box above
+            // the slots in two rows, Leon's own item's box above
             // them: up and down go round the three
-            int special = special_item() != 0;
-            if (sel == SEL_SPECIAL && !special)
-                sel = 0;
+            int special = special_item() != 0, slots = inventory_slots(), cols = slots / 2;
+            int other = sel < cols ? sel + cols : sel - cols;
+            if (sel == SEL_SPECIAL ? !special : sel >= slots)
+                sel = other = 0;
             if (sel != SEL_SPECIAL && (down & KEY_LEFT))
-                sel = (sel + INV_SLOTS - 1) % INV_SLOTS;
-            if (sel != SEL_SPECIAL && (down & KEY_RIGHT))
-                sel = (sel + 1) % INV_SLOTS;
+                sel = (inventory_left(sel) + slots - 1) % slots;
+            if (sel != SEL_SPECIAL && (down & KEY_RIGHT)) // a large weapon is one step
+                sel = (sel + (inventory_half(sel) == 1 ? 2 : 1)) % slots;
             if (down & KEY_UP)
-                sel = sel == SEL_SPECIAL ? 6 : sel < 4 && special ? SEL_SPECIAL : sel ^ 4;
+                sel = sel == SEL_SPECIAL ? cols + 2 : sel < cols && special ? SEL_SPECIAL : other;
             else if (down & KEY_DOWN)
-                sel = sel == SEL_SPECIAL ? 2 : sel >= 4 && special ? SEL_SPECIAL : sel ^ 4;
+                sel = sel == SEL_SPECIAL ? 2 : sel >= cols && special ? SEL_SPECIAL : other;
             if ((down & KEY_A) && combine_from >= 0) {
                 combine_with(sel);
                 keep_info = 1;
@@ -1282,14 +1308,13 @@ int menu_frame(uint32_t down, int hp)
             set_info(sel);
         if (down)
             changed = 1;
-    } else if (down & KEY_START) {
-        focus = 1;
-        set_info(sel);
-        changed = 1;
-        game_menu_sound(SND_SELECT);
+    }
+    if (!focus && !picture) { // closed
+        game_lower_menu(0);
+        return message != NULL;
     }
     // the game changes the inventory too (shots, pickups): redraw then
-    uint32_t inv = inventory_equipped * 31 + special_item();
+    uint32_t inv = (inventory_equipped * 31 + special_item()) * 31 + inventory_slots();
     for (int i = 0; i < INV_SLOTS; i++)
         inv = inv * 31 + (inventory[i].item << 16 | inventory[i].count);
     if (inv != last_inv)
@@ -1301,11 +1326,6 @@ int menu_frame(uint32_t down, int hp)
         draw_condition(hp);
     }
     ecg_phase += hp < 21 ? 3 : 2;
-    if (dirty && bg >= 0) {
-        DC_FlushRange(fb, sizeof(fb));
-        dmaCopy(fb, bgGetGfxPtr(bg), sizeof(fb));
-        dirty = 0;
-    }
-    pause_show(focus && !message);
-    return focus || message;
+    flush();
+    return 1;
 }

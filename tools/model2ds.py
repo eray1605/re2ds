@@ -25,7 +25,8 @@ import pld2json  # noqa: E402
 MODEL_MAGIC = 0x31444D52  # "RMD1"
 CMD_COLOR, CMD_NORMAL, CMD_TEXCOORD, CMD_VTX16 = 0x20, 0x21, 0x22, 0x23
 CMD_BEGIN, CMD_END = 0x40, 0x41
-PARAMS = {CMD_COLOR: 1, CMD_NORMAL: 1, CMD_TEXCOORD: 1, CMD_VTX16: 2, CMD_BEGIN: 1, CMD_END: 0}
+CMD_MTX_RESTORE = 0x14
+PARAMS = {CMD_MTX_RESTORE: 1, CMD_COLOR: 1, CMD_NORMAL: 1, CMD_TEXCOORD: 1, CMD_VTX16: 2, CMD_BEGIN: 1, CMD_END: 0}
 GL_TRIANGLES, GL_QUADS = 0, 1
 
 
@@ -64,8 +65,10 @@ def texcoord(u, v):
     return [((v * 16) & 0xFFFF) << 16 | ((u * 16) & 0xFFFF)]
 
 
-def build_lists(mesh, page, normals=False):
-    lists = []
+def build_lists(mesh, page, normals=False, order_out=None):
+    """mesh["slots"] (optional): per vertex the matrix stack slot it is drawn with (a skin that
+    bends over several parts, em2ds.py); order_out collects the vertex of each VTX_16."""
+    lists, slots, slot = [], mesh.get("slots"), None
     for prim, size in ((GL_TRIANGLES, 3), (GL_QUADS, 4)):
         cmds = []
         for face in mesh["faces"]:
@@ -76,6 +79,11 @@ def build_lists(mesh, page, normals=False):
             order = (0, 1, 2) if size == 3 else (0, 1, 3, 2)
             for k in order:
                 u, v = face["uv"][k]
+                if slots and slots[face["v"][k]] != slot:
+                    slot = slots[face["v"][k]]
+                    cmds.append((CMD_MTX_RESTORE, [slot]))
+                if order_out is not None:
+                    order_out.append(face["v"][k])
                 cmds.append((CMD_TEXCOORD, texcoord(u, v)))
                 if normals:
                     n = face["n"][k]
@@ -86,12 +94,29 @@ def build_lists(mesh, page, normals=False):
     return pack_gx(lists) if lists else None
 
 
+def clear_first(colors):
+    """The PS1 leaves out texels whose colour is 0x0000, the DS those of colour 0: puts that colour
+    there. Returns the palette and the table for the texels."""
+    colors, swap = list(colors), bytearray(range(256))
+    zeros = [k for k, c in enumerate(colors) if c == 0]
+    if zeros and zeros[0] != 0:
+        colors[0], colors[zeros[0]] = 0, colors[0]
+        swap[0] = zeros[0]
+    for k in zeros:
+        swap[k] = 0
+    return colors, bytes(swap)
+
+
 def write_model(model, tim, out):
     """model: pld2json-style dict (skeleton with frames, meshes, animations,
     animation_flags, texture.palettes); tim: pld2json.parse_tim_8bpp result."""
     skel = model["skeleton"]
     nb = skel["bones"]
     pages = model["texture"]["palettes"]
+    # (first 128 pixel column, columns, palette) of each page
+    layout = model["texture"].get("pages") or [(p, 1, p) for p in range(pages)]
+    assert len(layout) == pages
+    assert all(f["page"] < pages for m in model["meshes"] + model.get("extra_meshes", []) for f in m["faces"])
 
     parents = [-1] * nb
     for p, kids in enumerate(skel["children"]):
@@ -103,9 +128,11 @@ def write_model(model, tim, out):
     # list_offsets: offset within lists_blob, or None when the bone has no
     # faces on that page
     lists_blob, list_offsets = bytearray(), []
-    for b in range(nb):
+    # meshes no bone has (extra_meshes) get their lists behind the bones': the engine counts
+    # them by where the first list starts (enemy.c load_type) and draws them in others' place
+    for mesh in model["meshes"][:nb] + model.get("extra_meshes", []):
         for p in range(pages):
-            words = build_lists(model["meshes"][b], p, normals=True)
+            words = build_lists(mesh, p, normals=True, order_out=mesh.get("order"))
             if words is None:
                 list_offsets.append(None)
             else:
@@ -149,13 +176,14 @@ def write_model(model, tim, out):
         f.write(blob)
 
     # texture pages
-    pw = tim["width"] // pages
+    pw = tim["width"] // sum(c for _, c, _ in layout)
     tex = bytearray()
-    for p in range(pages):
-        tex += struct.pack("<256H", *tim["palettes"][p])
+    for column, columns, palette in layout:
+        colors, swap = clear_first(tim["palettes"][palette])
+        tex += struct.pack("<256H", *colors)
         for y in range(tim["height"]):
-            row = tim["indices"][y * tim["width"] + p * pw: y * tim["width"] + (p + 1) * pw]
-            tex += row
+            row = y * tim["width"] + column * pw
+            tex += tim["indices"][row: row + columns * pw].translate(swap)
     with open(out + "_tex.bin", "wb") as f:
         f.write(tex)
 

@@ -16,6 +16,8 @@
 #define BG_WIDTH 256
 #define BG_HEIGHT 192
 #define BG_MAGIC 0x31474252 // "RBG1"
+#define BG_MAGIC_UP 0x32474252 // "RBG2": bg/<room>_camNN_up.bin (the LZ77 stream alone) is the
+                               // picture above this one, in the same palette (sce_scr_move)
 
 typedef struct {
     uint32_t magic;
@@ -252,7 +254,7 @@ typedef struct {
 // ---------------------------------------------------------------------------
 // Texture: model/<name>_tex.bin
 //   num_pages times: u16 palette[256] (BGR555), then 128*256 u8 indices
-//   (row-major). Colour 0 of each palette is opaque (PS1 STP semantics are
-//   ignored for now).
+//   (row-major). The PS1 leaves out texels of the colour 0x0000: tools/model2ds.py makes that
+//   colour 0, and the engine draws colour 0 transparent when it is 0x0000 (else it is opaque).
 #define TEX_PAGE_WIDTH 128
 #define TEX_PAGE_HEIGHT 256

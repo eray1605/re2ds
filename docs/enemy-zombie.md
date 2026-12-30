@@ -53,14 +53,18 @@ routine:
 | 1     | `0x8010167c` | `0x801019d0` | **shuffling towards the player** (observed)  |
 | 2     | `0x80101f0c` | `0x80102218` | lunge with raised arms                       |
 | 3     | `0x8010259c` | `0x801025a4` | **grab and bite** (observed)                 |
-| 4–6   | …            | …            | still open                                   |
+| 4     | `0x801030a4` | `0x801030ac` | empty (both routines only return)            |
 | 5     | `0x801030b4` | `0x801030bc` | lying on the ground (set after a fall)       |
+| 6     | `0x80103880` | `0x80103888` | after the bite that kills Leon (grab, `0x801028c8`): animation `0x18`, sound 10/11, `+0x1d3 \| 0x80`, then state 8 with the hold flag `0x4000` |
 | 7     | `0x801036ac` | `0x801036b4` | spawned lying, gets up                       |
 | 8     | `0x80103aa8` | `0x80103ab0` | eats (observed): sub 1 while hold flag `0x4000`, then sub 3 plays animation `0x15` once and goes to state 1 (chases Leon); sub 6/7 eats the dead player, turning to him |
 | 9     | `0x80103d7c` | `0x80103d84` | knocked over by another zombie               |
-| 10    | `0x801040b0` | `0x801040b8` | staggering / recoil                          |
-| 12    | `0x80104548` | `0x80104680` | turns round to a noise behind it             |
-| 14    | `0x80104cac` | `0x80104cb4` | attack on another level / another target     |
+| 10    | `0x801040b0` | `0x801040b8` | **rattles at a gate** the room script names (observed, see below) |
+| 11    | (none)       | `0x801042d8` | **dives at Leon's legs** (observed, see below) |
+| 12    | `0x80104548` | `0x80104680` | **turns round to a noise behind it** (observed, see below) |
+| 13    | `0x80104860` | `0x80104868` | **as new** at another place; set by room scripts (observed, see below) |
+| 14    | (none)       | `0x80104cb4` | **vomits at a target out of reach** (observed, see section 4) |
+| 15    | (none)       | `0x80104d94` | set by the init (`0x80100b40`): init kind 10. It holds animation 0 until bit 0 of `+0x1d4` is set, then plays it with its root motion to the end and goes to state 5 sub 6 (`0x00060501`), clearing `+0x1d3 & 0x80`, the hold flag `0x4000` and `obj[0]` bit 8. Scripts set it too (room 112). DS: `hang_tick` (`ST_HANG`) |
 
 Routine 8 (room script modes, observed): mode 0 stand, 1 walk to the destination (turn rate
 0x24, own gait), 2 lunge (animation 0x0A, holds at key 0x11 for 0x18 ticks), 3 eat (0x15).
@@ -98,7 +102,7 @@ Routine 8 (room script modes, observed): mode 0 stand, 1 walk to the destination
     (facing ± `0x100`, half `0x100`) on its floor and nobody holds him;
   - 1 grabs (`0x801025a4` with the crawler's animations: `0x0e` grab, `0x0f` bite at key 1
     for 5 (×1.5), `0x10` let go). Shaken off, at key 22 Leon stamps its head off (part 8,
-    blood, sound 2) and at the end of `0x10` it is dead (sub 6: routine 7, HP −1). Leon's
+    blood, sound 2; Ada: at key 27, sound 8, the head stays) and at the end of `0x10` it is dead (sub 6: routine 7, HP −1). Leon's
     side is `FUN_8010ae98` (table `0x8010cd50`, variants 2 / 3): set 2 animations 6 / 10
     grab, + 1 struggle, + 2 break free, then 9, the stamp (from behind turned round);
   - 2 lies (`0x801039a4` / `0x80103a84`: animation `0x17`) until Leon comes near in front.
@@ -191,9 +195,130 @@ if (player_hp == -32768 && front45 && d < 1000)         → state 8 (eat)
 ```
 
 `left_arm`/`right_arm` = flags `0x20`/`0x40` in `+0x21a` not set (which side is left is
-assumed). `grabbable` = `FUN_800150f8`.
+assumed). `grabbable` = `FUN_800150f8`. So without `0x20` it reaches from its facing to
+facing + `0x200`, without `0x40` from facing - `0x200` to its facing. The same two cones count
+in the lunge, the turn (`0x801045dc`), the flinch (`0x80105928`) and for a moving crawler
+(`0x80102e14`), but not in the dive or for a crawler lying in wait (`0x801039a4`). **DS:**
+`arms_reach`. How an arm is lost: [damage.md](damage.md), section 4.
+
+The lunge (`0x80101f0c`) turns round too: within 3000, Leon outside ±90°, `noise & 0x17`, 50 %.
+
+### State 2 – the lunge against a wall (`0x801022f4`, observed)
+
+It turns 16 a frame to its goal. While its steps are blocked (`obj+0x110` bit 0) a timer of
+45–76 frames runs down; each time it ends, the zombie turns 16 a frame **away** for 5–12
+frames. DS: `veer` / `veer_wait` in `lunge`.
+
+### State 9 – knocked by another zombie (`0x80103d84`, observed)
+
+`obj+0x16b` = 1 if it faces the same way as the one that ran into it (within 90°): it goes back
+(animation 4, or 13 from key 20), else forward (animation 3). Shoved 400 a frame, 30 less each
+time; when that is over (14 frames) 7 in 8 fall (animation 1 / 2 from key 10 / 15, stagger
+16–31), the others play the animation out and chase. **DS:** `knocked_tick` (`ST_KNOCKED`).
+
+### State 10 – rattling the gate (`0x801040b8`, observed)
+
+Chase and lunge decide it (`0x80101794`, `0x80102024`) when member `0x17` (`obj+0x1d4`) has
+`0x8000` or `0x4000` and the last step was blocked. Only the scripts of rooms 102 and 11D set
+these bits, when the zombie stands in the area at the gate (member 9, see below).
+
+- Sub 1: its gait on the spot, turning 32 a frame to the direction in member `0x17 & 0xfff`.
+- Sub 2/3: the room's animations for this slot (RBJ, `obj+0x190`): 0 / 1 for `0x8000`, 2 / 3 or
+  4 / 5 for `0x4000`, from a random key 0–7, for 60–187 frames; then the chase.
+- Member `0x18` (`obj+0x1d6`) tells the script: `0x4000` every frame, `0x8000` on the keyframes
+  with EDD flag `0x10`. The script then plays room sound `0x20` and turns object 0, the gate,
+  by a few units, and sets the member to 0.
+
+DS: `zombie_rattles` / `rattle_tick` (`ST_RATTLE`); the flagged keys are a table, as the
+converted animations keep only bits 0–3.
+
+### State 13 – as new (`0x80104868`, observed)
+
+Set by the scripts of rooms 100, 102, 104, 105, 114 and 11D together with a new position:
+fresh HP from the normal table (no +15), zones 13, stagger 16–31, not fast, all limbs back;
+then the chase (variant 6), else state 0. Rooms 100 and 104 do it for the zombies that stand in
+an area Leon has left behind (member 9). All parts are drawn again (flags 1) in their own colours, `obj+0`
+is `0x0c000001`; the shadow is not touched (room 100 sets it to `bf bf bf` just before), type `0x1f`
+without a fixed skin draws new clothes (`0x801049e8`). DS: `zombie_renew`; the number is mapped in
+`enemy_member_set`, because 13–15 mean other states in the DS code.
+
+**Routine 0** (the init `0x80100674`, set by the script of 202 for Marvin) leaves more alone: the parts' flags
+and colours (`parts_set`; only the two spare parts 15 and 16 go), members `0x14`–`0x1a`, the zone, the kill
+flag. The shadow is new (400 x 600), HP, stagger, zones and the animation too. DS: `zombie_start`.
+A zombie that **becomes a crawler** (`0x80107734`, `0x801088b8`) only gets another variant, box and state.
+
+### State 12 – turning round (`0x80104548` / `0x80104680`, observed)
+
+- Sub 0: set 1 animation `0x19` (blend 7), turned 32 to Leon (`FUN_80014ef8`), the turn
+  per frame taken once: `FUN_80014fb4(Leon, 190)` - 0 within ±190, else ±190; a groan (10)
+  when its voice pause is over.
+- Sub 1: on the spot, the facing + that turn each frame, until Leon is within ±320 or the
+  animation ends.
+- Sub 2 / 3: animation `0x1b`, turning 32 a frame to him with its root motion; at its end or
+  key 25 back to the chase (state 1). Its decision grabs him in the first 11 keys: within
+  1300, nobody holding him, same floor, an arm left whose cone (facing ±256, half 256) he is
+  in → state 3.
+
+### State 11 – the dive (`0x801042d8`, observed)
+
+Reached 1 in 16 at the end of the flinch, 1 in 4 at the end of the recoil, 1 in 8 at the
+end of the SMG's twitch, always with Leon in front (±512) and free.
+
+- Sub 0: set 1 animation `0x0a` (blend 15, the room script's lunge), turned 128 to its goal;
+  the hit mark `+0x222` and the bend cleared, lying flag `+0x21a | 2`, out of reach of shots
+  (`+0x1d3 | 0x80`) and a low priority target (`+0x10e | 0x2000`); a groan (10 or 11).
+- Sub 1: `+0x158` counts the frames; on odd ones the root motion is read
+  (`FUN_8001581c`: the distance since the last read, so two keys - the animation's keys
+  come in pairs), on even ones a quarter of the last is added. Up to key 18 it turns 16 a
+  frame to its goal; from key 18, Leon within ±256 and 1800 on its floor and free, it
+  becomes **variant 1, a crawler**, and holds his leg (crawler state 1, the grab flag set).
+- At the end: state 5 sub 2 (lies, gets up), stagger 16–31.
+
+**DS:** `turn_round` / `turn_tick` (`ST_TURN`) from the lurk, chase, lunge, flinch and
+recoil; `zombie_dive` / `dive_tick` (`ST_DIVE`) from the flinch, the recoil and the SMG's
+twitch; the grab is the crawler's (`start_grab` with the variant set to 1).
 "Nobody grabbing" is the global flag `0x80` in `0x800c79c7`, so only **one zombie at a
 time** can bite.
+
+### State 14 – vomiting (`0x80104cb4`, observed)
+
+The chase (`0x801016f0`) and the lunge (`0x80101f80`) decide it while `obj+0x23e` is 0:
+
+- at the **partner**: this zombie is one of the three nearest she sees (`obj+0x1f4` bits
+  30/31 and distance, filled by `0x80060d18`), within 2000 and ±`0x100` of its facing;
+- at **Leon**: within 2000 and ±45° in front, **on another floor level** (`obj+0x106`), nobody
+  holding him (`0x800c79c7`). Player kind 15 (`0x800c77fc`) needs no other level.
+
+The state: animation `0x11`, no root motion; at key 10 the room's effect 10 (`0x0a001000`)
+leaves the **head** (part matrix `+0x5a8` = 72 + 8 × 172) and sound 5 plays; at the end lurking
+(state 0) and `obj+0x23e` = 60, counted down every frame (`0x80100480`).
+
+**Effect 10 is the vomit**, and it hurts. Handlers (table `0x80095d00`, bytes 0/1 of a stage):
+
+- It starts at 48 a frame along the facing, 0 down, and gains 11 a frame down. It goes on
+  following the head's matrix (effect flag `0x800`). Its frames last 23.
+- Handler 31 (`0x8001f97c`): waits 4 frames, then sends a copy from the head; copies do the
+  same (effect byte 27) up to **four waves**. Then handler 53.
+- Handler 53 (`0x800214c0`): `FUN_80043f94(point, 500, 5)`, Leon or the partner within 500 and
+  inside the body's height: 5 HP (Leon × 1.5 = 7), routine 2 state 0 (the light reaction),
+  sound `0x306`. The wave is not used up, but a body with `+0x1d3` set is passed over, and the
+  reaction sets it (`0x8003c488`).
+- On the floor handler 51 (`0x80021374`): sound `0x306`, the splash `0x030f1400`, the end.
+
+As the waves fall from the head they miss a Leon who stands higher; from a level above they
+reach one below.
+
+**Every grab needs Leon's floor level**: chase `0x80101884`, lunge `0x801020cc`, crawler
+`0x80102e88` and lying `0x80103a34`, dive `0x801044ac`, turn `0x801045a8`, hit `0x801058e8`. The
+level is byte 6 of `sce_em_set`; for all zombies of disc 1 that spawn it is −y / 1800.
+
+**DS:** `zombie_vomits` / `vomit_state` (`ST_VOMIT`), `vomit_start` / `vomit_tick`; the grabs test
+`same_level`. The floor under a wave is the zombie's, or Leon's when he is lower and within
+500 of it (the PS1 asks the room, `FUN_8004c348`). Not ported: player kind 15 (Leon never is).
+
+A hit ends the turn and the vomiting (routine 2 overwrites the state): `zombie_flinch_start`
+puts both back to the chase. The turn and the dive are for real zombies only (`is_zombie`);
+the types that borrow this AI have neither the animations nor the grab.
 
 ---
 
@@ -249,9 +374,16 @@ Sequence over the sub state `obj+6`:
    ```
    A player with few HP thus survives **once, narrowly** with 0 HP if the bite would take
    him at most 14 points below zero.
+   With its second argument 1 the hit **never kills**: below 0 it always leaves 0 HP, sets
+   `saved_once` and returns 1. The zombie passes its crawler bit (`obj+0x10e & 1`), so a
+   crawler's bite cannot kill, it lets go instead. **DS:** `game_player_damage_spare`.
 4. **Pushed away:** the zombie staggers back. With a 1/16 chance it loses an arm (flag
-   `0x40` or `0x20` in `+0x21a`, see [damage.md](damage.md)). It can knock over another
-   zombie, which then goes to state 9.
+   `0x40` or `0x20` in `+0x21a`; the arm stays in Leon's hands for 60 frames, see
+   [damage.md](damage.md)). From key 7 on it is
+   thrown back with the animation's motion and 30 more a frame. At key 22 it **falls on its
+   back** 15 times in 16 (`0x80102c48`: set 1 animation 2 from key 20, stagger 16–31), else it
+   stays up and lurks. In keys 7–24 it knocks over one it touches on its feet (state 9).
+   **DS:** `grab_zombie` case 5, `topple`, `knock_others`.
 
 ---
 
@@ -292,7 +424,10 @@ Sequence over the sub state `obj+6`:
 
 ## 7. Open points
 
-- States 2, 4, 6, 10–15 and the crawler tables in detail.
+- The crawler tables in detail.
+- The acid rounds (weapon 11, Claire's): 1 HP every 8 frames, swaying, an arm melting off
+  (`0x80105d48`, `0x80106250`). Not ported, Leon has no grenade launcher.
+- What an enemy's door AOT (room 410, SAT `0x42`) and water AOTs (SAT bit 1) do on the DS.
 - Hits, weapon damage, death and head shots: see [damage.md](damage.md).
 
 ---

@@ -65,6 +65,9 @@ The player object is a typical Capcom "work" structure. Observed fields:
 | `+0x178` | ptr  | the current keyframe's EDD entry (frame \| flags << 12)            |
 | `+0x1b4` | ptr  | current target (enemy) of the auto-aim                             |
 
+The most HP (`+0x162`) are 200, To-fu's (type `0x0D`) 400 (`0x80038e74`); the levels below are the same
+for him. Herbs give parts of the most.
+
 Health level (observed, recomputed in every state):
 
 ```c
@@ -76,6 +79,22 @@ if (hp < 21)              level = 2;   // Danger
 ---
 
 ## 3. State machine
+
+**Routines** (`obj+4`, table `0x8009c374`): 0 `0x80039378` (start), 1 `0x800396e4`
+(control, below), 2 `0x8003c3b0` (hurt), 3 `0x8003cc78` (death), 4 `0x80061488` (moved by
+the script, `plc_*`), 5 `0x8003cdd0`, 6 `0x8003ce34`, 7 `0x8003ce98`. An enemy that hurts
+Leon writes `obj+4` = 2 (3 when it kills; +1 in `obj+5` from behind, `FUN_800152b0`) and
+itself into `0x800c79a8` (`obj+0x1b4`). **Routines 5 and 6** belong to the enemy: both set
+`0x800c77d4 | 0x40`, clear `obj[0]` bit 2 and call a handler by the attacker's type byte
+(`obj+0x1b4` → its `+8`; type × 4) from `0x800c5f40` (5) or `0x800c6040` (6) with Leon's `obj+0x188` /
+`0x18c` - which the attacker copies from its own (Leon's animations kept in the enemy's
+model, its set 2, as for Ivy's grab). 5 is a throw (the alligator's touch `0x105`/`0x106`,
+the second tyrant's charge `0x80101300`: `0x105` turned 512 to his facing), 6 a hold or a
+killing scene. Each enemy's init writes its own two entries (Mr. X: `0x800c5fe8` at
+`0x80101324`). Routine 7 (`0x8003ce98`): his shadow turns to the
+blood colour (`0xbfbf10`) and grows 8 a frame on both sides for 60 frames, then state 2.
+**DS:** routine 2 and 3 as `game_player_hurt` / `game_player_killed`; 5 and 6 are played
+as a hurt (or the enemy's own `game_player_pose`, Ivy, the zombies' grab).
 
 `player_control_dispatch` (`0x800396e4`) calls two tables per frame, indexed with `+0x05`:
 
@@ -272,8 +291,8 @@ On the first frame:
 - `FUN_8003ef98` (assumed: damage) and `FUN_8003dd58` (resets the hit-check sequence).
 
 Per frame:
-- `FUN_8003dd8c` – the **hit check** (observed): walks all enemies, tests the shot ray
-  against their body parts, picks the nearest hit, subtracts damage from the tables at
+- `FUN_8003dd8c` – the **hit check** (observed): walks all enemies, tests the shot's
+  boxes against them ([damage.md](damage.md) section 1), picks the nearest hit, subtracts damage from the tables at
   `0x8009ebe8` and sets the hit direction bits. Not run for weapons 9–12.
 - Turning ±8.
 - Weapons 6 and 8 (custom magnum and custom shotgun) take recoil from the animation
@@ -342,8 +361,9 @@ up / down, tables `0x80010d54` / `0x60` / `0x6c`):
 
 Reload = move 19 (`0x70013`) with the usual EDD events: SMG key 8 sound 4, key 30 sound 3 +
 load; flamethrower key 11 sound 3, key 25 sound 3 + load. While firing Leon turns `0x20` a
-frame; the hit check (`FUN_8003dd8c`) runs every frame and registers once per lock time of
-the damage table (SMG 1, flamethrower 5). Ammunition (`FUN_80065594`): the SMG calls it on
+frame; the hit check (`FUN_8003dd8c`) is called every frame, the SMG's shape list
+(`00 01 ff 02 fe ff`) lets it test every third; the flamethrower's flames hit by themselves
+(damage.md section 1), once per lock time (5). Ammunition (`FUN_80065594`): the SMG calls it on
 every third keyframe, the flamethrower every frame, but only every 8th call takes a round;
 a count of `0xff` means unlimited (SMG, rocket launcher). Frame handlers: SMG `0x80041d08`
 (flash + fire at 70 / 1000 / −60 every 3 keys, a casing every 6), flamethrower `0x80041e4c`
@@ -370,3 +390,40 @@ a count of `0xff` means unlimited (SMG, rocket launcher). Frame handlers: SMG `0
 python3 -I tools/extract_psx_iso.py "<Track 1>.bin" /path/to/output
 python3 -I tools/research/psxexe_to_elf.py /path/to/output/SLES_009.72 sles.elf tools/research/re2_symbols.txt
 ```
+
+## Knocked down (routine 2, sub 4 / 5)
+
+Table `0x8009c428` by `obj+5`: 0 / 1 light `0x8003c408`, 2 / 3 front / back `0x8003c528`, 4
+`0x8003c694`, 5 `0x8003c9d0`. The last two use the enemy's animations for Leon (`0x800c795c` /
+`0x7960`, its third set):
+
+- **4 thrown back**: anim 2 at -800, +150 a frame, 4 frames, then 3 at -200, +15 a frame, and he
+  stands again. A wall behind him: anim 0 (core sound `0x29`, voice 2), then he lies.
+- **5 on his face**: anim 5 at 400, less 20 a frame while it eases in, then 50; then he lies. G1's
+  quick swing and chop start it at key 5 with 150 (`0x10502`).
+- **Lying**: anim 4 backwards for 30 frames, 60 under 150 HP, +50 under 70, +50 under 30, +100 at
+  0; a frame with a key pressed takes 5 more off (sub 5: 3). Then anim 1 and PLD 6 backwards.
+
+DS: `game_player_down` / `down_tick` (`main.c`), used by G1 and `0x33`. The last Birkin's tentacles
+have moves of their own (`game_player_swatted`, enemy-others.md section 21).
+
+**Thrown by the alligator or Mr. X** (routine 5; nothing hits him in it):
+
+| | from the front | from behind |
+|---|---|---|
+| alligator (`0x80102f30` / `0x801030ac`, the room's moves) | voice 1, move 18 at −800, +150 a frame for 4 frames, then move 19 two keys a frame, +15 up to 0 | voice 2, move 20 at 800, −120 a frame to its end, then move 17 two keys a frame, then PLD 6 backwards |
+| Mr. X (`0x8010432c` / `0x801044a8`, his third set) | voice 1, move 2 at −600, +112 for 4 frames, then move 3 two keys a frame, +15 up to 0 | voice 2, move 4 at 500, −30 for 4 frames then −60, then move 1 two keys a frame, then PLD 6 backwards |
+
+**The grown G's swipe** (`0x80105bdc` / `0x80105c18`): move 0 (voice 0) or 1 (voice 1, the G on
+the other side of him) of its third set, whole, with its root motion. **DS:** `game_player_flung`,
+`game_player_struck`, `fling_tick`.
+
+**Thrown by the second tyrant** (`0x80101300`: routine 5; his own handlers `0x80104000` /
+`0x8010442c`, moves of his third set), always the way the tyrant faces; nothing hits Leon in it:
+- **from the front** (their facings more than 1024 apart; he is turned up to 512 to face him):
+  voice 1, move 3 two keys a frame, 700 a frame, −100 each, 5 frames, looking at the tyrant (32);
+  then move 4 two keys a frame, sound `0x22a`, 200, −10 a frame, dust at the feet, and he stands.
+  A wall on the way: moves 1 (voice 2, sound `0x229`), 2 and his own crouch backwards.
+- **from behind** (turned to the tyrant's facing): voice 2, move 6 on his face, 300 a frame, −15
+  for the first frames, then −25; move 2 and the crouch backwards, two keys a frame.
+**DS:** `game_player_tossed`, `toss_tick`.
