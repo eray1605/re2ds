@@ -117,6 +117,7 @@ Host-tested at best.
 The two screens (30 December 2026), anywhere:
 
 - [ ] The game below, the map above. START: the item window in place of the game, the map stays; START / B: the room comes back whole, also while the picture shakes (train, lift) and in rooms with a tall picture (200, 303).
+- [ ] The item window in the look of the upper screen: every condition's colour, side pack, large weapons, E on the weapon in hand, commands that do nothing are dark, "Back" by touch; item box; files and saves (the list scrolls). Opening, tapping, CHECK and Back were run in melonDS.
 - [ ] An item found: its picture with the question; a message; CHECK; the files (L) and back; SELECT; the item box; the typewriter; LOAD at the title.
 - [ ] Subtitles over the map, the map whole again after them. Y: the next floor.
 - [ ] The upper screen (`menu_hud`): the ground in the colour of the condition, its beat, the flash with a hit; portrait, ECG, weapon and rounds; it follows poison, healing, firing, another weapon, Ada. FINE with the handgun was seen in melonDS, the others on the PC only.
