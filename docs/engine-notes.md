@@ -63,6 +63,10 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
   carry any\nmore items." (`0x80098c14`). **DS port:** the question in the message box with
   the picture (`pickup_step` in `main.c` reads the answer, flag 11:`0x1F`); the name in green
   (menu.c control code `\x01`); data byte 7 bit 0 makes Leon crouch first (`crouch_for`).
+- **An AOT's fifth byte ("super", `0x8004d954`)** says what its area is measured from: 0 the room;
+  `0x80 | n` object n (the switches on the sliding shelves of 112, 20D, 40A); `0xC0 | n` a body: 0
+  the player, 1 the partner, 2 + k enemy k (table `0x800c7a10`; the things on corpses, e.g. Brad's
+  Special Key in 103, and in 109, 20C, 507, 602). **DS port:** `in_aot` (`main.c`).
 - **Using items** (observed, November 2026). AOT type 6 (`SCE_FLAG_CHG`, handler `0x8004e168`)
   sets flag `data[0]`:`data[2]` = `data[4]`. The AOT loop (`0x8004d9c0`) runs every frame: with
   SAT `0x40` and Leon in the area it writes the AOT's number to variable 1, else with SAT
@@ -92,10 +96,12 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
     routine with kind `data[0]`, pushed at 200 away from the area's middle; room 100's fires
     (and 104, 108, 10A) are such areas with 0 damage.
   - 12 status (`0x8004e794`): opens the status screen.
-  - 13 desk (`0x8004e7d4`): `data[0]` its lock bit (the doors' lock array `0x800cc630`, below
-    `0x80`), `data[1]` the item AOT inside (at 0, 0), `data[2]` the camera of the desk. Locked:
+  - 13 desk (`0x8004e7d4`): three u16: its lock bit (the doors' lock array `0x800cc630`, below
+    `0x80`), the item AOT inside (at 0, 0), the camera of the desk. Locked:
     the Small Key (`0x1f`, `FUN_80064ba8(31)`; Claire's lockpick in slot 10) or "locked"; open:
-    room sound `0x28`, the camera, the item's question. Rooms 10E, 113 (H. Gun Parts), 115,
+    room sound `0x28`, the camera, the item's object on (`obj[0] |= 0x11`; its attribute
+    `0x20` kept it off), 30 frames (`0x8004ea5c`), the item's question, then the object off.
+    Rooms 10E, 113 (H. Gun Parts), 115,
     201. 10E and 115 may open theirs by script (0x1f:`0x12`, `0x1b`). **DS:** the locks in flag
     array 63 (or 0x1f), the key used up.
   - 14 terminal: program 1 is the "RODEM" fingerprint registry (`0x800384dc`, 13 steps at
@@ -511,8 +517,16 @@ animations are the RBJ set with mask bit 1. Room 301's scene with Ben waits for 
 `plc_dest` to arrive; while she was missing the scene stood still.
 
 **Messages** (lang1): `0xFC` new line, `0xFD` + byte a new page (waits for a button), `0xFB` +
-byte a yes / no question; the answer is bit `0x1F` of flag array 11 (`0x800de0c4`, set = no),
-the same bit the typewriter's question uses (`FUN_8004e2ac`).
+byte a question. The byte's low nibble picks the answers (`0x80096394`, 6 bytes each: count, x,
+step, -, first word; words `0x8009a374`): 0 Yes / No, 1 Left / Right / No (shelf of 112), 2 the
+digits 1-6 (safe of 20B), 3 Up / Down (switches of 213), 4 Left / Right / Cancel and 5 Yes / No /
+Original (clothes of 208), 6 Machine Gun / Side Pack (214). `0x20` and `0x40` are the sounds. The
+answer's number, from 0, is the low nibble of the message state (`0x8002ff18`) = flags `0x1C`-`0x1F`
+of array 11 (`0x800de0c4`), `0x1F` the lowest bit (yes / no: set = no; `FUN_8004e2ac`). Only button
+`0x1000` answers. **DS:** `\v` and the number; `msgtop.c` draws 1-6 as buttons for the pen, B takes
+the answer that says no if there is one. The safe: 2236. The panel: from 0, up +36 (at most 100),
+down -14 (at least 0), 80 is right, so the order counts and the script asks switch by switch;
+`menu_message_lever` frames the one asked about, which the pen can push or tap.
 
 **aot_on** (`scd_op_47`) calls the AOT's type handler (`0x8009f490`) as if the player had used
 it: rooms hand out puzzle rewards (item AOTs) and change rooms (door AOTs) this way. A door is
@@ -595,7 +609,7 @@ and weapons, the enemies, the partner's shots and `se_on` go through it.
 `obj_model_set` (handler `0x800515dc`; the object is `0x800c7f20 + 504 * ins[1]`): ins[2] the
 type (`obj+8`; 2 = a crate), ins[7] what it hangs on, ins[10] its flags (`obj[0]`, | 1),
 ins[12] the attribute (`obj+0x10`; `0x20` takes flag 1 off: an item's model, off until its
-item AOT turns it on), ins[26]/[28]/[30] the box's offset x / y / z and ins[32]/[34]/[36]
+desk or locker is opened; 10E, 113, 115, 201 - and for good in 502 and 505 with 0:`0x19`), ins[26]/[28]/[30] the box's offset x / y / z and ins[32]/[34]/[36]
 half its size x / y / z. `FUN_800349b0` puts the box's middle at position + offset, with x
 and z swapped while the object is turned a quarter (`obj+0x76 & 0x400`). Flags: `0x02` no
 box, `0x08` the room's boxes do not stop it, `0x40` no characters, `0x80` can be pushed,

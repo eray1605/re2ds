@@ -191,7 +191,7 @@ def script_instructions_from(data, pos):
 
 # Message text (RDT lang1). Characters below 0x60 index this table; the DS
 # engine gets plain ASCII with "\n" for line breaks, "\f" for a new page and
-# "\v" for a yes / no question (source/menu.c).
+# "\v" for a question (source/menu.c).
 MSG_CHARS = (" .___()_____0123456789:_,\"!?_ABCDEFGHIJKLMNOPQRSTUVWXYZ[/]'-_abc"
              "defghijklmnopqrstuvwxyz_________")
 MSG_NEWLINE, MSG_END = 0xFC, 0xFE
@@ -223,8 +223,9 @@ def read_messages(data, offset):
             elif c == MSG_PAGE:      # wait for a button, then a new page
                 text += "\f"
                 pos += 1
-            elif c == MSG_CHOICE:    # yes / no; the answer goes to flag 11:0x1F
-                text += "\v"
+            elif c == MSG_CHOICE:    # a question; low nibble: which answers (msgtop.c), 0 yes / no
+                kind = data[pos] & 0x0F
+                text += "\v" + (str(kind) if kind else "")
                 pos += 1
             elif c in MSG_ARG_CODES:
                 pos += 1

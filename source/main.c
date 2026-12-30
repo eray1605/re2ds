@@ -30,6 +30,7 @@
 #include "effect.h"
 #include "music.h"
 #include "menu.h"
+#include "msgtop.h"
 #include "ending.h"
 #include "options.h"
 #include "sound.h"
@@ -84,7 +85,7 @@ static const uint8_t rbj_move_keys[4] = { 50, 15, 20, 20 };
 #define TURN_PER_FRAME(t) ((t) * 8 * GAME_HZ / DS_HZ)
 
 #define PLAYER_RADIUS 400
-#define DOOR_REACH 600      // action button probe distance in front of Leon
+#define DOOR_REACH 620      // action button probe distance in front of Leon
 #define FADE_STEPS 8        // frames per fade (brightness 0 -> -16)
 
 // The background bitmap is 256x256 at 8 bpp = 64 KB, exactly VRAM E; its rows
@@ -176,6 +177,7 @@ static struct {
 #define OBJ_HI_HIDDEN 0x0008    // not drawn, by the script (member 1; 0x80033fd8, characters 0x8002679c)
 #define OBJ_HI_APART 0x0020     // two with it do not stop each other (0x80034e00; 112's boxes)
 // obj+0x10
+#define OBJ_ATTR_OFF 0x20       // off when it is set (0x80051698): what lies in a locker, a desk or a box
 #define OBJ_ATTR_BLEND 0x02     // its semi-transparent texels blend, the way bits 2-3 say:
 #define OBJ_BLEND(attr) ((attr) >> 2 & 3) // 0 half and half, 1 added, 2 subtracted, 3 a quarter added
 static Model rbj_enemy[MAX_ENEMIES];  // the room's animations per enemy slot (Kendo in 101)
@@ -909,6 +911,8 @@ void game_object_set(const uint8_t *ins)
     objects[n].type = ins[2];
     objects[n].flags = (ins[10] | ins[11] << 8) | OBJ_ON;
     objects[n].attr = ins[12] | ins[13] << 8;
+    if (objects[n].attr & OBJ_ATTR_OFF)
+        objects[n].flags &= ~OBJ_ON; // open_drawer turns it on
     objects[n].anim = ins[3];
     objects[n].hold = ins[4];
     objects[n].frames = ins[5];
@@ -3526,6 +3530,12 @@ void game_show_message(const char *text)
 {
     message_text = text;
     menu_message(text);
+    // The power panel of 213: messages 1-5 are about its switches (objects 3-7), which stand
+    // in camera 6 at 85 + 21.3 k, 143.
+    if (cur_stage == 2 && cur_room == 0x13 && cur_cam == 6)
+        for (int k = 0; k < 5; k++)
+            if (text == room_message(&room, 1 + k))
+                menu_message_lever(85 + k * 64 / 3, 143);
 }
 
 int game_message_open(void) { return menu_message_open(); }
@@ -4793,10 +4803,26 @@ int32_t game_effect_floor(int32_t x, int32_t y, int32_t z, int *inside)
     return floor;
 }
 
+// Is the point in the area? One tied to an object or a body has its corners from there (0x8004d954).
+static int in_aot(const Aot *a, int32_t x, int32_t z)
+{
+    int ox = 0, oz = 0, n = a->super & 0x3F;
+    if ((a->super & AOT_ON_BODY) == AOT_ON_BODY) {
+        if (n == 0)
+            ox = player.x, oz = player.z;
+        else if (n == 1 || !enemy_member_get(n - 2, 0x0B, &ox) || !enemy_member_get(n - 2, 0x0D, &oz))
+            return 0; // (no area of disc 1 is the partner's)
+    } else if (a->super & AOT_ON_OBJECT) {
+        if (!game_object_member(n, 0x0B, &ox) || !game_object_member(n, 0x0D, &oz))
+            return 0;
+    }
+    return point_in_quad(x - ox, z - oz, a->x, a->z);
+}
+
 int32_t game_effect_water(int32_t x, int32_t z)
 {
     for (int i = 0; i < NUM_AOTS; i++)
-        if (aots[i].active && aots[i].type == SCE_WATER && point_in_quad(x, z, aots[i].x, aots[i].z))
+        if (aots[i].active && aots[i].type == SCE_WATER && in_aot(&aots[i], x, z))
             return (int16_t)(aots[i].data[0] | aots[i].data[1] << 8);
     return 0;
 }
@@ -5283,6 +5309,17 @@ static void new_game_state(void)
 
 // New game, and after Leon died (the PS1 shows "YOU DIED" and goes back to
 // the title; here the game simply starts over)
+// what follows the enter_room of a game that starts
+static void new_game_room(void)
+{
+    if (!room.data)
+        fatal("room/room1000.bin missing");
+    first_camera();
+    objects_ready = 1;
+    upload_objects();
+    fade(-1);
+}
+
 static void new_game(void)
 {
     new_game_state();
@@ -5292,12 +5329,7 @@ static void new_game(void)
         enter_room(START_STAGE, START_B_ROOM, START_B_X, 0, START_B_Z, START_B_DIR, START_CAM);
     else
         enter_room(START_STAGE, START_ROOM, START_X, 0, START_Z, START_DIR, START_CAM);
-    if (!room.data)
-        fatal("room/room1000.bin missing");
-    first_camera();
-    objects_ready = 1;
-    upload_objects();
-    fade(-1);
+    new_game_room();
 }
 
 // ---------------------------------------------------------------- saving
@@ -5542,9 +5574,11 @@ static uint16_t map_colour(int state, int v)
     switch (v) {
     case 1: return RGB15(f[0], f[1], f[2]);
     case 4: return RGB15(w[0], w[1], w[2]);
-    case 2: case 3: case 5: return RGB15((f[0] + w[0]) / 2, (f[1] + w[1]) / 2, (f[2] + w[2]) / 2);
+    case 2: case 3: case 5:
+    case 14: // half of the police station's piece 14 (1F), taken for a landing
+        return RGB15((f[0] + w[0]) / 2, (f[1] + w[1]) / 2, (f[2] + w[2]) / 2);
     case 8: return RGB15(28, 24, 8);
-    case 14: case 15: return RGB15(31, 31, 31);
+    case 15: return RGB15(31, 31, 31);
     default: return RGB15(w[0] * v / 16, w[1] * v / 16, w[2] * v / 16);
     }
 }
@@ -5652,30 +5686,155 @@ static int map_load(int page)
     return 1;
 }
 
-static void map_draw(int page, int here)
+// Every page keeps clear of the strip under it (menu_hud): it moves up, and what is too high for
+// the rest of the screen is drawn smaller than the 4/5 of the others (the scale bar is theirs)
+#define MAP_TOP 20
+#define MAP_BOTTOM (MENU_HUD_Y - 2)
+static int map_text(int x, int y, const char *t) // the PS1's message font; the end's x
 {
+    for (; *t; t++) {
+        int w, h;
+        const uint8_t *g = msgtop_glyph((uint8_t)*t, &w, &h);
+        if (!g) {
+            x += 4;
+            continue;
+        }
+        for (int j = 0; j < h; j++)
+            for (int i = 0; i < w; i++) {
+                int v = g[j * w + i] & 7;
+                if (v && x + i < 256)
+                    mapv.screen[(y + j) * 256 + x + i] = (uint8_t)(1 + v * 2); // greys
+            }
+        x += w + 1;
+    }
+    return x;
+}
+
+// The compass: a dark disc with a ring, the north half of the needle white, N above it. Our own: the
+// PS1's lies aslant in 26 x 42 dots, made for a television. Points in quarters of a dot, for smooth edges.
+static void map_compass(int cx, int cy)
+{
+    for (int y = -14; y <= 14; y++)
+        for (int x = -14; x <= 14; x++) {
+            int disc = 0, ring = 0, arm = 0, light = 0, shade = 0, south = 0;
+            for (int k = 0; k < 16; k++) {
+                int u = x * 8 + (k & 3) * 2 - 3, v = y * 8 + (k >> 2) * 2 - 3; // eighths
+                int au = u < 0 ? -u : u, av = v < 0 ? -v : v, d = u * u + v * v;
+                disc += d < 108 * 108;
+                ring += d < 108 * 108 && d > 96 * 96;
+                if (au * 88 + av * 32 <= 88 * 32) { // the needle, lit from the left
+                    if (v > 0)
+                        south++;
+                    else if (u < 0)
+                        light++;
+                    else
+                        shade++;
+                } else {
+                    arm += au * 20 + av * 72 <= 20 * 72;
+                }
+            }
+            if (disc < 8)
+                continue;
+            uint8_t *o = &mapv.screen[(cy + y) * 256 + cx + x];
+            if (light + shade >= 6)
+                *o = (uint8_t)(light >= shade ? 15 : 10); // greys
+            else if (ring | arm | south)
+                *o = (uint8_t)(MENU_GROUND + 3 + (ring * 24 + arm * 14 + south * 20) / 16);
+            else
+                *o = MENU_GROUND + 3;
+        }
+    int w = 0, h = 0;
+    msgtop_glyph('N', &w, &h);
+    map_text(cx - w / 2, cy - 26, "N");
+}
+
+// A dark line across the top with the place, the floor and the scale, and the compass in a free
+// corner. The PS1's picture has the name in large squeezed letters and the compass in the middle.
+#define MAP_HEAD 17
+static void map_head(int page, int num, int den, int up)
+{
+    static const char *const place[MAP_PAGES] = {
+        "City Area", "City Area", "Police Station", "Police Station", "Police Station", "Police Station",
+        "Sewage Disposal", "Sewer", "Sewer", "Vacant Factory", "Vacant Factory", "Vacant Factory",
+        "Vacant Factory", "Laboratory", "Laboratory", "Laboratory", "Laboratory", "Laboratory", "Transport", "Train",
+    };
+    static const char floor[MAP_PAGES][3] = { "", "", "1F", "2F", "3F", "B1", "", "B1", "B2", "B1", "1F", "1F",
+                                              "", "B1", "B2", "B3", "B4", "B5", "", "" };
     uint8_t *out = mapv.screen;
     const uint8_t *img = mapv.img;
-    memset(out, 0, 256 * 192);
-    // the title strip: the name and the scale across the top, the floor under the name
-    for (int y = 0; y < 30; y++)
-        memcpy(out + y * 256, img + y * 256, y < 16 ? 256 : 110);
+    for (int y = 0; y < MAP_HEAD; y++)
+        for (int x = 0; x < 256; x++)
+            out[y * 256 + x] = (uint8_t)(y == MAP_HEAD - 1 ? MENU_GROUND + 31 : menu_ground_dark(x, y));
+    map_text(map_text(5, 3, place[page]) + 6, 3, floor[page]);
+    for (int y = 1; y < 14; y++) // 0 5 10 15 [m]
+        for (int x = 0; x < 84; x++)
+            if (img[y * 256 + 128 + x])
+                out[(y + 1) * 256 + 168 + x] = img[y * 256 + 128 + x];
+    // the compass, 28 x 41: the corner where it hides no room
+    static const int16_t corner[4][2] = { { 226, 21 }, { 4, 21 }, { 226, 106 }, { 4, 106 } };
+    int at = 0;
+    for (int k = 0; k < 4; k++) {
+        int hit = 0;
+        for (int i = 0; i < mapv.count; i++) {
+            const MapPiece *p = &mapv.pieces[i];
+            int x = p->x * num / den + 128 - 160 * num / den, y = p->y * num / den - up;
+            hit |= x < corner[k][0] + 28 && x + p->w * num / den > corner[k][0] - 2 && y < corner[k][1] + 44 &&
+                   y + p->h * num / den > corner[k][1] - 2;
+        }
+        if (!hit) {
+            at = k;
+            break;
+        }
+    }
+    map_compass(corner[at][0] + 14, corner[at][1] + 26);
+}
+
+static void map_draw(int page, int here)
+{
+    int top = 240, bottom = 0;
     for (int i = 0; i < mapv.count; i++) {
+        const MapPiece *p = &mapv.pieces[i];
+        if (p->y < top)
+            top = p->y;
+        if (p->y + p->h > bottom)
+            bottom = p->y + p->h;
+    }
+    int num = 4, den = 5;
+    if (MAP_SCALE(bottom - top) > MAP_BOTTOM - MAP_TOP) {
+        num = MAP_BOTTOM - MAP_TOP;
+        den = bottom - top;
+    }
+    int up = bottom * num / den - MAP_BOTTOM;
+    if (up < 0)
+        up = 0;
+    uint8_t *out = mapv.screen;
+    const uint8_t *img = mapv.img;
+    for (int y = 0; y < 192; y++)
+        for (int x = 0; x < 256; x++)
+            out[y * 256 + x] = (uint8_t)menu_ground(x, y);
+    map_head(page, num, den, up);
+    for (int k = 0; k < 2 * mapv.count; k++) { // first the shadows
+        int i = k % mapv.count, shadow = k < mapv.count ? 3 : 0;
         const MapPiece *p = &mapv.pieces[i];
         int seen = (map_seen[page] >> i) & 1;
         if (!seen && ((p->hide[0] & 1) || !flag_get(FLAGS_MAP_FOUND, mapv.found)))
             continue; // not visited, and no map of it yet (or left out in this scenario)
         int base = i == here ? 48 : seen ? 32 : 16;
-        int w = MAP_SCALE(p->w), h = MAP_SCALE(p->h), x0 = MAP_SCALE(p->x), y0 = MAP_SCALE(p->y);
+        int x0 = p->x * num / den + 128 - 160 * num / den + shadow, y0 = p->y * num / den - up + shadow;
+        int w = p->w * num / den, h = p->h * num / den;
         for (int dy = 0; dy < h; dy++) {
             int Y = y0 + dy;
             if (Y < 0 || Y >= 192)
                 continue;
-            const uint8_t *src = img + (p->v + dy * 5 / 4) * 256 + p->u;
+            const uint8_t *src = img + (p->v + dy * den / num) * 256 + p->u;
             for (int dx = 0; dx < w; dx++) {
-                int X = x0 + dx, c = src[dx * 5 / 4];
+                int X = x0 + dx, u = dx * den / num, c = src[u];
+                if (num != 4 && u + 1 < p->w && src[u + 1] == 4)
+                    c = 4; // smaller than usual: the thin walls stay
+                if (num != 4 && dy + 1 < h && src[u + 256] == 4)
+                    c = 4;
                 if (c && X >= 0 && X < 256)
-                    out[Y * 256 + X] = base + c;
+                    out[Y * 256 + X] = (uint8_t)(shadow ? menu_ground_dark(X, Y) : base + c);
             }
         }
     }
@@ -5683,11 +5842,12 @@ static void map_draw(int page, int here)
 }
 
 // once per DS frame; redraw: the screen was drawn over
-static void map_live(int redraw)
+// true: the picture was drawn anew
+static int map_live(int redraw)
 {
     int page = map_page(cur_stage - 1, cur_room);
     if (page < 0 || page >= MAP_PAGES)
-        return;
+        return redraw;
     if (cur_stage != mapv.stage || cur_room != mapv.room || mapv.shown_page < 0) {
         mapv.stage = cur_stage; // a new room: its own page again
         mapv.room = cur_room;
@@ -5707,10 +5867,10 @@ static void map_live(int redraw)
     }
     int show = mapv.shown_page;
     if (mapv.off && !redraw)
-        return;
+        return 0;
     mapv.off = !map_load(show); // no room for it: not every frame again
     if (mapv.off)
-        return;
+        return redraw;
     // the current room blinks; no marker for Leon himself (the PS1 shows one)
     int here = show == page ? map_piece(page, cur_room) : -1;
     uint32_t key = (uint32_t)show << 26 ^ (uint32_t)(here & 31) << 21 ^ map_seen[show] * 2654435761u ^
@@ -5722,6 +5882,7 @@ static void map_live(int redraw)
     }
     if (!(++mapv.frame & 15) || fresh)
         map_palette((mapv.frame >> 4) & 1);
+    return fresh;
 }
 
 // L on the status screen: the documents found so far
@@ -6094,10 +6255,65 @@ static void play_opening(int scenario_b)
 }
 
 static void play_reset(void);
+#ifdef ROOMTEST
+// make ROOMTEST=1: a list of rooms with something to try, before the title screen (B goes there)
+// and again with L + SELECT. A new game of Leon A, put down before the thing.
+static const struct {
+    const char *name;
+    uint8_t stage, room, cam, item, amount; // item: what it takes
+    int16_t x, z, dir;                      // dir: DS units
+    uint8_t flags[3][2];                    // set to 1; { 0, 0 } none
+} room_tests[] = {
+    { "20B  Safe (2-2-3-6)", 2, 0x0B, 10, 0, 0, -11800, -13400, 24576, { { 0 } } },
+    { "213  Power panel (80)", 2, 0x13, 4, 0, 0, -24200, -12800, 24576, { { 0 } } },
+    { "112  Sliding shelves", 1, 0x12, 1, 0, 0, -19800, -25950, 16384, { { 4, 0x17 } } },
+    { "208  Clothes (Special Key)", 2, 0x08, 0, 0x53, 1, -21095, -15462, 2992 * 8, { { 0 } } },
+    { "214  Machine Gun / Side Pack", 2, 0x14, 2, 0, 0, -14955, -7216, 3072 * 8, { { 0 } } },
+    { "115  Shotgun locker", 1, 0x15, 0, 0, 0, -25750, -23000, 16384, { { 4, 0x0F }, { 8, 0x14 }, { 4, 0x21 } } },
+    { "201  Drawer (Small Key)", 2, 0x01, 4, 0x1F, 3, -25492, -18379, 24576, { { 0 } } },
+    { "113  Drawer (Small Key)", 1, 0x13, 2, 0x1F, 3, -15025, -18487, 8192, { { 0 } } },
+    { "10E  Drawer (open: Crank)", 1, 0x0E, 0, 0, 0, -25950, -15000, 8192, { { 0 } } },
+};
+#define ROOM_TESTS ((int)(sizeof(room_tests) / sizeof(room_tests[0])))
+
+static int room_test(void) // 1: in a room, 0: to the title
+{
+    static int last;
+    const char *names[ROOM_TESTS];
+    for (int i = 0; i < ROOM_TESTS; i++)
+        names[i] = room_tests[i].name;
+    setBrightness(1, 0);
+    setBrightness(2, 0);
+    int n = menu_choose("ROOM TEST          B: title\nL + SELECT: back to this list", names, ROOM_TESTS, last,
+                        1, choice_frame);
+    if (n < 0)
+        return 0;
+    last = n;
+    scenario_b_chosen = extra_type = easy_chosen = 0;
+    new_game_state();
+    inventory[2] = (InvSlot){ 0x14, 120 }; // rounds
+    inventory[3] = (InvSlot){ 0x23, 1 };   // a First Aid Spray
+    if (room_tests[n].item)
+        inventory[4] = (InvSlot){ room_tests[n].item, room_tests[n].amount };
+    for (int i = 0; i < 3; i++)
+        if (room_tests[n].flags[i][0])
+            flag_set(room_tests[n].flags[i][0], room_tests[n].flags[i][1], 1);
+    setBrightness(1, -16); // the old picture while it loads; it fades in
+    enter_room(room_tests[n].stage, room_tests[n].room, room_tests[n].x, 0, room_tests[n].z, room_tests[n].dir,
+               room_tests[n].cam);
+    new_game_room();
+    return 1;
+}
+#endif
+
 static void start_game(void)
 {
     bars_level = 0; // 0x8002a6a0
     play_reset();
+#ifdef ROOMTEST
+    if (room_test())
+        return;
+#endif
     for (;;) {
         int line = title_screen();
         if (line == TITLE_OPTION) // RESET THE GAME?
@@ -6298,16 +6514,33 @@ static Aot *pickup;
 static uint8_t crouch_phase;         // 0 down, 1 the question, 2 up
 static void item_question(Aot *a);
 
-// SCE_DRAWER (0x8004e7d4, rooms 10E, 113, 115, 201): data[0] its lock (the
-// doors' lock bits, below 0x80), data[1] the item AOT inside (at 0, 0), data[2]
-// the camera that shows the desk. Locked: with the Small Key (item 0x1f,
+// The object of an open drawer's item, in sight in every camera or off again (0x8004e95c, 0x8004ec64)
+static void drawer_show(const Aot *it, int on)
+{
+    int n = it->data[6];
+    if (n >= MAX_OBJECTS)
+        return;
+    if (on)
+        objects[n].flags |= OBJ_ON | 0x10;
+    else
+        objects[n].flags &= ~(OBJ_ON | 0x10);
+}
+
+// SCE_DRAWER (0x8004e7d4, rooms 10E, 113, 115, 201): three u16: its
+// lock (the doors' lock bits, below 0x80), the item AOT inside (at 0, 0), the
+// camera that shows the desk. Locked: with the Small Key (item 0x1f,
 // FUN_80064ba8(31)) the PS1 asks to use it, else "It's locked."; open: the
-// drawer's sound (room sound 0x28), the camera, the item's question; then
-// the camera Leon was in. The key is used up.
+// drawer's sound (room sound 0x28), the camera, what is inside comes into
+// sight (its object is off until then, OBJ_ATTR_OFF), 30 frames to look at it
+// (0x8004ea5c), the item's question; then the camera Leon was in and the
+// object off again. The key is used up.
 #define ITEM_SMALL_KEY 0x1F
 #define SND_DRAWER 0x28
 static Aot *drawer_asking;           // "Will you use the Small Key?" is open
 static int drawer_cam = -1;          // the camera to go back to after the drawer's item
+#define DRAWER_LOOK 30
+static int drawer_look;              // ticks until the question
+static Aot *drawer_item;             // the item it is about
 
 static void open_drawer(Aot *a);
 
@@ -6324,7 +6557,7 @@ static void drawer_step(void)
 
 static void open_drawer(Aot *a)
 {
-    int slot = a->data[1], cam = a->data[2];
+    int slot = a->data[2] | a->data[3] << 8, cam = a->data[4] | a->data[5] << 8;
     Aot *it = slot < NUM_AOTS ? &aots[slot] : NULL;
     if (!it || !it->active || it->type != SCE_ITEM ||
         flag_get(flags_item_picked(), it->data[4] | it->data[5] << 8)) {
@@ -6345,13 +6578,26 @@ static void open_drawer(Aot *a)
         drawer_cam = cur_cam;
         set_camera(cam);
     }
-    item_question(it);
+    drawer_show(it, 1);
+    drawer_item = it;
+    drawer_look = DRAWER_LOOK;
+}
+
+// While he looks into it everything else stands still
+static void drawer_look_tick(void)
+{
+    if (!--drawer_look)
+        item_question(drawer_item);
 }
 
 static void pickup_step(void)
 {
     Aot *a = pickup;
     pickup = NULL;
+    if (drawer_item) {
+        drawer_show(drawer_item, 0);
+        drawer_item = NULL;
+    }
     if (drawer_cam >= 0) { // back from the desk's close-up
         set_camera(drawer_cam);
         drawer_cam = -1;
@@ -6495,7 +6741,7 @@ static void aot_damage(const Aot *a)
 }
 
 // Triggers without AOT_SAT_MANUAL fire when Leon walks into them; manual ones
-// need A while Leon stands in or faces the area.
+// need A while Leon faces the area.
 // SCE_FLAG_CHG (type 6) works every frame like the PS1's AOT loop
 // (0x8004d9c0): SAT 0x40 with Leon in the area sets variable 1 to its
 // number, else SAT 0x20 with the point before him in it variable 0; then the
@@ -6509,6 +6755,7 @@ static void check_aots(uint32_t pressed, int scene)
     int floor = player_floor();
     int32_t px = player.x + ((DOOR_REACH * cosLerp(player.dir)) >> 12);
     int32_t pz = player.z - ((DOOR_REACH * sinLerp(player.dir)) >> 12);
+    Aot *around = NULL;
     if (!scene)
         near_aot = NULL;
     for (int i = 0; i < NUM_AOTS; i++) {
@@ -6517,12 +6764,12 @@ static void check_aots(uint32_t pressed, int scene)
             continue;
         if (scene && (a->type != SCE_DOOR || (a->sat & AOT_SAT_MANUAL)))
             continue;
-        int inside = point_in_quad(player.x, player.z, a->x, a->z);
+        int inside = in_aot(a, player.x, player.z);
         if (a->type && !(a->sat & AOT_SAT_MANUAL) && (a->sat & AOT_SAT_HERE) && inside)
             player.zone = (uint8_t)i;
         if (a->type == SCE_FLAG_CHG || a->type == SCE_WATER || a->type == SCE_DAMAGE) {
             int var = (a->sat & AOT_SAT_HERE) && inside ? VAR_AOT_HERE
-                    : (a->sat & AOT_SAT_FRONT) && point_in_quad(px, pz, a->x, a->z) ? VAR_AOT_FRONT : -1;
+                    : (a->sat & AOT_SAT_FRONT) && in_aot(a, px, pz) ? VAR_AOT_FRONT : -1;
             if (var < 0 || ((a->sat & AOT_SAT_MANUAL) && !(pressed & KEY_A)))
                 continue;
             script_set_var(var, i);
@@ -6543,13 +6790,24 @@ static void check_aots(uint32_t pressed, int scene)
             }
             continue;
         }
-        if (inside || point_in_quad(px, pz, a->x, a->z)) {
+        if (!a->type)
+            continue; // switched off by aot_reset (0x8004db88)
+        // the PS1 takes the first area that has the point before him (or him, SAT 0x40) in it
+        if (((a->sat & AOT_SAT_FRONT) && in_aot(a, px, pz)) || ((a->sat & AOT_SAT_HERE) && inside)) {
             near_aot = a;
             if (pressed & KEY_A) {
                 trigger(a);
                 return;
             }
+        } else if (inside && !around) {
+            around = a;
         }
+    }
+    // DS: he need not face what he stands in, when there is nothing before him
+    if (around && !near_aot) {
+        near_aot = around;
+        if (pressed & KEY_A)
+            trigger(around);
     }
 }
 
@@ -6805,7 +7063,7 @@ static void objects_aots(void)
             if (!a->active || !a->type || !(a->sat & AOT_SAT_OBJECT) || (a->sat & AOT_SAT_MANUAL) ||
                 (a->floor != 255 && a->floor != floor))
                 continue;
-            if (!(a->sat & AOT_SAT_HERE) || !point_in_quad(objects[n].pos[0], objects[n].pos[2], a->x, a->z))
+            if (!(a->sat & AOT_SAT_HERE) || !in_aot(a, objects[n].pos[0], objects[n].pos[2]))
                 continue;
             script_set_var(VAR_AOT_HERE, i);
             int entered = objects[n].aot != i;
@@ -6840,7 +7098,7 @@ static void enemies_aots(void)
         int floor = floor_of(y);
         for (int i = 0; i < NUM_AOTS && i < 32; i++) {
             const Aot *a = &aots[i];
-            if (!(any & 1u << i) || (a->floor != 255 && a->floor != floor) || !point_in_quad(x, z, a->x, a->z))
+            if (!(any & 1u << i) || (a->floor != 255 && a->floor != floor) || !in_aot(a, x, z))
                 continue;
             enemy_member_set(n, 9, i);
             if (a->type == SCE_FLAG_CHG)
@@ -8369,7 +8627,8 @@ static void update_player_tick(void)
 static void play_reset(void)
 {
     key_used = key_asking = 0;
-    pickup = drawer_asking = crouch_for = NULL;
+    pickup = drawer_asking = drawer_item = crouch_for = NULL;
+    drawer_look = 0;
     crouch_phase = 0;
     drawer_cam = -1;
     door_noted.type = 0;
@@ -8462,6 +8721,9 @@ int main(void)
     // out (debugging).
     scanKeys();
     skip_movies = (keysHeld() & KEY_SELECT) != 0;
+#ifdef ROOMTEST
+    skip_movies = 1;
+#endif
     if (!skip_movies)
         movie_play("titlel");
     movie_end();
@@ -8477,6 +8739,13 @@ int main(void)
         // message; the closing press is not passed on (it would trigger the
         // same AOT again)
         int paused = 0;
+#ifdef ROOMTEST
+        if ((keysHeld() & KEY_L) && (down & KEY_SELECT) && !menu_has_focus() && !menu_message_open()) {
+            reset_game();
+            map_was_shown = 0;
+            continue;
+        }
+#endif
         if (menu_has_focus() && !menu_message_open() && (down & KEY_L)) {
             open_files();
             down = 0;
@@ -8484,7 +8753,7 @@ int main(void)
         // no status screen over the death sequence or a terminal, which have the picture to themselves
         uint32_t menu_keys = down;
         if (!menu_has_focus() && !menu_message_open() &&
-            (die.step != DIE_OFF || player.state == ST_DEAD || term.active))
+            (die.step != DIE_OFF || player.state == ST_DEAD || term.active || drawer_look))
             menu_keys &= ~(uint32_t)KEY_START;
         {
             int had_message = menu_message_open();
@@ -8496,7 +8765,7 @@ int main(void)
         }
         // SELECT during play: the options (0x80025058), not while the script holds him
         if (!paused && !menu_has_focus() && (down & KEY_SELECT) && !flag_get(1, 0x19) && !flag_get(2, 7) &&
-            die.step == DIE_OFF && player.state != ST_DEAD && !term.active && !pickup && !drawer_asking) {
+            die.step == DIE_OFF && player.state != ST_DEAD && !term.active && !pickup && !drawer_asking && !drawer_look) {
             game_menu_sound(5);
             if (options_run(choice_frame))
                 reset_game();
@@ -8505,8 +8774,9 @@ int main(void)
         }
         if (menu_upper_dirty())
             map_was_shown = 0;
-        map_live(!map_was_shown);
+        int map_new = map_live(!map_was_shown);
         map_was_shown = 1;
+        menu_hud(mapv.off ? NULL : mapv.screen, map_new, player.hp);
         menu_subtitle(voice_key() ? subs_at(voice_key(), voice_ms()) : NULL);
         if (!paused)
             pending_item_frame();
@@ -8523,7 +8793,7 @@ int main(void)
         }
         if (!paused && !(slow_motion & 1)) {
             pending_keys |= down;
-            if (!term.active)
+            if (!term.active && !drawer_look)
                 update_player_frame(keysHeld(), down);
             if (pickup && !menu_message_open())
                 pickup_step();
@@ -8540,7 +8810,9 @@ int main(void)
                 game_tick_acc -= DS_HZ;
                 terminal_tick();
             }
-            for (; game_tick_acc >= DS_HZ && !message_text && !term.active; game_tick_acc -= DS_HZ) {
+            for (; drawer_look && game_tick_acc >= DS_HZ; game_tick_acc -= DS_HZ)
+                drawer_look_tick();
+            for (; game_tick_acc >= DS_HZ && !message_text && !term.active && !drawer_look; game_tick_acc -= DS_HZ) {
                 update_player_tick();
                 rocket_tick();
                 poison_tick();

@@ -59,6 +59,11 @@ endif
 ifdef DEBUG_HEAP
 CFLAGS   += -DDEBUG_HEAP
 endif
+# make ROOMTEST=1 (after make clean): starts with a list of rooms with a puzzle or a locker (main.c,
+# room_tests)
+ifdef ROOMTEST
+CFLAGS   += -DROOMTEST
+endif
 CXXFLAGS := $(CFLAGS) -fno-rtti -fno-exceptions
 ASFLAGS  := -g $(ARCH)
 LDFLAGS   = -specs=ds_arm9.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map) -Wl,--gc-sections

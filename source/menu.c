@@ -41,8 +41,9 @@ static int cmd_sel;
 static const char *message;
 static const char *msg_page;    // the page of the message on screen
 static const char *msg_rest;    // where the next page starts, NULL: this is the last
-static int msg_choice;          // the last page asks yes / no
-static int msg_answer;          // 0 yes, 1 no
+static int msg_kind = -1;       // the last page asks: which answers (msgtop.h), -1 none
+static int msg_answer;          // 0 yes, 1 no; or the number of the answer
+static int lever_x = -1, lever_y, lever_from; // the switch asked about; where the pen took it, -1 not
 static char info[96];                  // text box when no message is open
 static int ecg_phase;
 static int combine_from = -1;          // COMBINE picked on this slot: choosing the other
@@ -95,7 +96,7 @@ static void text(int x, int y, const char *s, int c)
 }
 
 // Message control codes kept by tools/rdt2json.py: '\f' a new page (the
-// PS1 waits for a button, code 0xFD), '\v' a yes / no question (0xFB).
+// PS1 waits for a button, code 0xFD), '\v' a question (0xFB), a digit after it: which answers (msgtop.h).
 // '\x01' switches to and back from the colour of names (the PS1's 0xF9 1 /
 // 0xF9 0 around an item's name, 0xF8).
 #define MSG_PAGE '\f'
@@ -514,11 +515,21 @@ void menu_debug(int on)
 
 int menu_debug_on(void) { return debug_mode; }
 
+void menu_message_lever(int x, int y)
+{
+    lever_x = x, lever_y = y;
+    lever_from = -1;
+    msgtop_lever(x, y);
+    if (message && x >= 0) // comes after the message was drawn
+        draw_message();
+}
+
 void menu_message(const char *t)
 {
     message = t;
     msg_page = t;
     msg_answer = 0;
+    menu_message_lever(-1, 0);
     last_hp = -9999; // redraw
     if (t)
         draw_message();
@@ -537,7 +548,7 @@ static const char *page_end(const char *s, int y_end)
 static void draw_message(void)
 {
     const char *end = page_end(msg_page, 188);
-    msg_choice = 0;
+    msg_kind = -1;
     msg_rest = NULL;
     if (*end == MSG_PAGE)
         msg_rest = end + 1;
@@ -549,10 +560,10 @@ static void draw_message(void)
             msg_rest = end;
             return;
         }
-        msg_choice = 1;
+        msg_kind = end[1] >= '1' && end[1] <= '6' ? end[1] - '0' : MSG_YES_NO;
     }
     // The page is sprites over the game's screen, as the PS1 shows it (msgtop.c).
-    msgtop_show(msg_page, end, msg_choice, msg_answer);
+    msgtop_show(msg_page, end, msg_kind, msg_answer);
     if (msg_rest)
         while (*msg_rest == ' ' || *msg_rest == '\n')
             msg_rest++;
@@ -816,12 +827,20 @@ void menu_overlay(const uint8_t *pixels, const uint16_t *palette)
 
 void menu_overlay_end(void) { menu_closed(); }
 
+// The strip over the bottom of the map (menu_hud): its colours are entries HUD_PAL.. of the upper
+// palette, taken from the menu's as its pictures need them (the map has the ones below, the
+// subtitles 240 and 255)
+#define HUD_PAL 66
+static uint16_t hud_pal[240 - HUD_PAL] __attribute__((aligned(4))); // whole words: palette memory takes no bytes
+
 void menu_upper(const uint8_t *pixels, const uint16_t *palette)
 {
     if (debug_mode)
         return;
-    if (palette)
+    if (palette) {
         memcpy(BG_PALETTE_SUB, palette, 512);
+        memcpy(BG_PALETTE_SUB + HUD_PAL, hud_pal, sizeof(hud_pal));
+    }
     if (pixels) {
         DC_FlushRange(pixels, 256 * 192);
         dmaCopy(pixels, bgGetGfxPtr(bg), 256 * 192);
@@ -905,6 +924,224 @@ void menu_subtitle(const char *t)
         return;
     DC_FlushRange(sub_fb, sizeof(sub_fb));
     dmaCopy(sub_fb, (uint8_t *)bgGetGfxPtr(bg) + SUB_Y * 256, sizeof(sub_fb));
+}
+
+// ------------------------------------------------------------ the upper screen's look
+// As in Resident Evil: Deadly Silence the whole screen has the colour of the condition: it beats
+// slowly, faster when hurt, and flashes with a hit. The ground is 32 shades (MENU_GROUND) under the
+// map; only their palette changes. Under the map a bar: who is played, the condition with its ECG,
+// the weapon in hand and what is loaded (the PS1 has them on the status screen only). The bar is
+// drawn in the subtitles' buffer: their box covers it while somebody speaks.
+#define HUD_H (192 - MENU_HUD_Y)
+#define HUD_STATE_X 50
+#define HUD_WEAPON_X 146
+#define HUD_COLOURS (MENU_GROUND - HUD_PAL) // of hud_pal for the pictures and the text
+static uint8_t hud_of[256];     // the menu's colour -> the upper palette's entry, 0 none yet
+static int hud_used;            // entries of hud_pal taken
+
+int menu_ground(int x, int y)
+{
+    int dx = x - 128, dy = (y - 84) * 3 / 2, v = 100 - (dx * dx + dy * dy) / 260; // quarters of a shade
+    if (!(x & 15) || !(y & 15))
+        v += 14; // the grid
+    v = v < 24 ? 24 : v;
+    return MENU_GROUND + (v + ((x ^ y) & 1) * 2 + (y & 1)) / 4;
+}
+
+int menu_ground_dark(int x, int y) { return MENU_GROUND + (menu_ground(x, y) - MENU_GROUND) / 4; }
+
+// the condition's colour, once a frame: level 0 fine, 1 caution, 2 danger
+static void ground_palette(int level, int poison, int hp)
+{
+    static const uint8_t tint[4][3] = { { 7, 24, 14 }, { 29, 20, 3 }, { 30, 4, 4 }, { 20, 7, 27 } };
+    static int beat, last = -1, flash;
+    if (last >= 0 && hp < last)
+        flash = 24;
+    last = hp;
+    beat += level == 2 ? 1100 : level ? 620 : 330;
+    if (flash)
+        flash--;
+    int depth = level == 2 ? 90 : level ? 50 : 28;
+    int light = 256 - depth + (depth * sinLerp((int16_t)beat) >> 12);
+    const uint8_t *t = tint[poison ? 3 : level];
+    for (int k = 0; k < 32; k++) {
+        int c[3];
+        for (int i = 0; i < 3; i++) {
+            c[i] = t[i] * light * (k + 1) >> 13;
+            c[i] += ((i ? 8 : 31) * (k + 8) / 40 - c[i]) * flash / 24;
+            c[i] = c[i] < 0 ? 0 : c[i] > 31 ? 31 : c[i];
+        }
+        hud_pal[HUD_COLOURS + k] = RGB15(c[0], c[1], c[2]);
+    }
+    memcpy(BG_PALETTE_SUB + MENU_GROUND, hud_pal + HUD_COLOURS, 64);
+}
+
+static int hud_rgb(uint16_t v)
+{
+    int best = 0, best_d = 1 << 30;
+    for (int i = 0; i < hud_used && best_d; i++) {
+        int r = (hud_pal[i] & 31) - (v & 31), g = (hud_pal[i] >> 5 & 31) - (v >> 5 & 31),
+            b = (hud_pal[i] >> 10 & 31) - (v >> 10 & 31), d = r * r + g * g + b * b;
+        if (d < best_d) {
+            best_d = d;
+            best = i;
+        }
+    }
+    if (best_d && hud_used < HUD_COLOURS) {
+        best = hud_used++;
+        hud_pal[best] = v;
+    }
+    return HUD_PAL + best;
+}
+
+static int hud_col(int c)
+{
+    if (!hud_of[c])
+        hud_of[c] = (uint8_t)hud_rgb(((const uint16_t *)(data + 20))[c] & 0x7FFF);
+    return hud_of[c];
+}
+
+static uint8_t *hud_at(int x, int y) { return sub_fb + (MENU_HUD_Y - SUB_Y + y) * 256 + x; }
+
+// The PS1's message font, scale times as large, with a shadow; the end's x.
+static int hud_text(int x, int y, const char *s, uint16_t rgb, int scale)
+{
+    uint8_t shade[8];
+    for (int k = 1; k < 8; k++)
+        shade[k] = (uint8_t)hud_rgb(RGB15((rgb & 31) * k / 7, (rgb >> 5 & 31) * k / 7, (rgb >> 10 & 31) * k / 7));
+    for (; *s; s++) {
+        int w, h;
+        const uint8_t *g = msgtop_glyph((uint8_t)*s, &w, &h);
+        for (int pass = 0; g && pass < 2; pass++)
+            for (int j = 0; j < h * scale; j++)
+                for (int i = 0; i < w * scale; i++) {
+                    int v = g[j / scale * w + i / scale], px = x + i + !pass, py = y + j + !pass;
+                    if (v && px >= 0 && px < 256 && py >= 0 && py < HUD_H)
+                        *hud_at(px, py) = pass ? shade[v & 7] : MENU_GROUND;
+                }
+        x += (g ? w + 1 : 4) * scale;
+    }
+    return x;
+}
+
+static int hud_text_w(const char *s, int scale)
+{
+    int all = 0, w, h;
+    for (; *s; s++)
+        all += (msgtop_glyph((uint8_t)*s, &w, &h) ? w + 1 : 4) * scale;
+    return all;
+}
+
+// an icon without its dark blue ground
+static void hud_icon(int x, int y, int item, int wide)
+{
+    const uint16_t *pal = (const uint16_t *)(data + 20);
+    for (int j = 0; j < (wide ? 22 : ICON_H); j++)
+        for (int i = 0; i < (wide ? 60 : ICON_W); i++) {
+            int u = wide ? i * 4 / 3 : i, v = wide ? j * 4 / 3 : j; // large: its two halves, as icon_small
+            int c = icons[(item + (u >= ICON_W ? LARGE_RIGHT : 0)) * ICON_W * ICON_H + v * ICON_W + u % ICON_W];
+            int r = pal[c] & 31, g = pal[c] >> 5 & 31, b = pal[c] >> 10 & 31;
+            if (!(b >= 4 && r * 3 <= b && g * 3 <= b))
+                *hud_at(x + i, y + j) = (uint8_t)hud_col(c);
+        }
+}
+
+static void hud_weapon(int item, int count)
+{
+    if (!item || item >= num_icons) {
+        hud_text(HUD_WEAPON_X + 34, 13, "-----", RGB15(16, 16, 16), 1);
+        return;
+    }
+    int wide = item_large(item) && item + LARGE_RIGHT < num_icons;
+    int knife = item == 0x01, endless = count == ENDLESS || item == 0x12;
+    hud_icon(knife ? HUD_WEAPON_X + 34 : HUD_WEAPON_X + (wide ? 2 : 6), wide ? 9 : 5, item, wide);
+    if (knife)
+        return;
+    const char *n = count_text(item, count);
+    if (endless) { // the libnds font's sign, three times as large
+        for (int j = 0; j < 24; j++)
+            for (int i = 0; i < 24; i++)
+                if (default_font_bin[0xEC * 8 + j / 3] >> (i / 3) & 1)
+                    *hud_at(224 + i, 8 + j) = (uint8_t)hud_rgb(RGB15(31, 31, 31));
+        return;
+    }
+    int scale = hud_text_w(n, 2) <= 252 - HUD_WEAPON_X - (wide ? 62 : 46) ? 2 : 1;
+    hud_text(252 - hud_text_w(n, scale), scale == 2 ? 6 : 13, n, count ? RGB15(31, 31, 31) : RGB15(31, 8, 6), scale);
+}
+
+void menu_hud(const uint8_t *map, int fresh, int hp)
+{
+    static uint32_t shown;
+    static int phase, picture_of = -1;
+    if (sub_blank || debug_mode || bg < 0 || !data || !ui) {
+        shown = 0;
+        return;
+    }
+    int level = hp < 21 ? 2 : hp < 101 ? 1 : 0, poison = game_player_poisoned() != 0;
+    ground_palette(level, poison, hp);
+    if (sub_shown) {
+        shown = 0;
+        return;
+    }
+    int who = game_player_type(), slot = inventory_equipped;
+    int item = slot >= 0 ? inventory[slot].item : 0, count = item ? inventory[slot].count : 0;
+    static const uint16_t colours[4] = { RGB15(14, 31, 16), RGB15(31, 27, 8), RGB15(31, 10, 8), RGB15(27, 16, 31) };
+    uint16_t colour = colours[poison ? 3 : level];
+    uint32_t key = 1u << 31 | (uint32_t)who << 20 | (uint32_t)level << 18 | (uint32_t)poison << 17 |
+                   (uint32_t)(item & 0xFF) << 8 | (count & 0xFF);
+    int all = fresh || key != shown;
+    static uint8_t trace[2];
+    if (all) {
+        shown = key;
+        if (picture_of != (int)(key & ~0xFFu)) { // other pictures: the colours anew
+            picture_of = (int)(key & ~0xFFu);
+            memset(hud_of, 0, sizeof(hud_of));
+            hud_used = 0;
+        }
+        if (map)
+            memcpy(sub_fb, map + SUB_Y * 256, sizeof(sub_fb));
+        else
+            memset(sub_fb, 0, sizeof(sub_fb));
+        for (int y = 0; y < HUD_H; y++) // the bar, lit from above
+            for (int x = 0; x < 256; x++)
+                *hud_at(x, y) = (uint8_t)(MENU_GROUND + (y == 0 ? 31 : y == 1 ? 14 : y < 12 ? 7 - y / 2 : 1));
+        for (int y = 5; y < HUD_H - 4; y++) // grooves between the three
+            for (int k = 0; k < 2; k++)
+                hud_at(k ? HUD_WEAPON_X - 2 : HUD_STATE_X - 3, y)[0] = MENU_GROUND + 14,
+                hud_at(k ? HUD_WEAPON_X - 1 : HUD_STATE_X - 2, y)[0] = MENU_GROUND;
+        int n = who == PLAYER_ADA ? 1 : who == PLAYER_HUNK ? 2 : who == PLAYER_TOFU ? 3 : 0;
+        int h = portrait_h < HUD_H - 4 ? portrait_h : HUD_H - 4;
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < portrait_w; x++)
+                hud_at(2 + x, 3 + y)[0] = (uint8_t)hud_col(
+                    portrait[(n * portrait_h + (portrait_h - h) / 2 + y) * portrait_w + x]);
+        hud_text(HUD_STATE_X + 2, 3, poison ? "Poison" : level == 2 ? "Danger" : level ? "Caution" : "Fine", colour, 1);
+        hud_weapon(item, count);
+        trace[0] = (uint8_t)hud_rgb(colour);
+        trace[1] = (uint8_t)hud_rgb(RGB15((colour & 31) / 3, (colour >> 5 & 31) / 3, (colour >> 10 & 31) / 3));
+        memcpy(BG_PALETTE_SUB + HUD_PAL, hud_pal, sizeof(hud_pal));
+    }
+    // the ECG as on the status screen (draw_condition); a flat line for the dead
+    int period = level == 2 ? 40 : level ? 48 : 60, cursor = phase % ECG_W, prev = -1;
+    for (int y = 18; y < HUD_H; y++)
+        for (int i = 0; i < ECG_W; i++)
+            hud_at(HUD_STATE_X + 2 + i, y)[0] = MENU_GROUND + ((i & 7) && (y & 7) ? 1 : 4);
+    for (int i = 0; i < ECG_W; i++) {
+        int ahead = (i - cursor + ECG_W) % ECG_W;
+        if (ahead > 0 && ahead < 10) {
+            prev = -1;
+            continue;
+        }
+        int y = 32 - (hp < 0 ? 0 : ecg_wave(i % period)), from = prev < 0 ? y : prev;
+        for (int k = from < y ? from : y; k <= (from > y ? from : y); k++)
+            *hud_at(HUD_STATE_X + 2 + i, k) = trace[(cursor - i + ECG_W) % ECG_W >= 50];
+        prev = y;
+    }
+    phase += level == 2 ? 3 : 2;
+    const uint8_t *rows = all ? sub_fb : hud_at(0, 18);
+    uint32_t size = (uint32_t)(sub_fb + sizeof(sub_fb) - rows);
+    DC_FlushRange(rows, size);
+    dmaCopy(rows, (uint8_t *)bgGetGfxPtr(bg) + 256 * 192 - size, size);
 }
 
 void menu_subtitle_blank(int on)
@@ -1175,10 +1412,62 @@ static int touched_slot(int tx, int ty)
 
 // A / B / a touch: the next page or the end; left / right: the answer.
 // Returns whether anything changed.
+// The message is over. The answer goes to the flags 11:0x1C-0x1F as a number, 0x1F its
+// lowest bit (the low nibble of the PS1's message state, 0x8002ff18): 0x1F set = no.
+static void message_answered(void)
+{
+    if (msg_kind >= 0)
+        for (int b = 0; b < 4; b++)
+            flag_set(11, 0x1F - b, msg_answer >> b & 1);
+    message = NULL;
+    msgtop_hide();
+    picture = 0;
+}
+
+// The pen on a question with buttons: the answer, or -1. A switch in the picture can be
+// pushed up or down, or tapped on its upper or lower half.
+static int message_pen(uint32_t down)
+{
+    touchPosition t;
+    touchRead(&t);
+    if (down & KEY_TOUCH) {
+        lever_from = lever_x >= 0 && abs(t.px - lever_x) <= 14 && abs(t.py - lever_y) <= 22 ? t.py : -1;
+        return msgtop_touched(t.px, t.py);
+    }
+    if (lever_from < 0)
+        return -1;
+    if (keysHeld() & KEY_TOUCH) {
+        return t.py <= lever_from - 6 ? 0 : t.py >= lever_from + 6 ? 1 : -1;
+    }
+    int from = lever_from;
+    lever_from = -1; // lifted where it was put down
+    return from >= lever_y;
+}
+
 static int message_input(uint32_t down)
 {
     int changed = 0;
-    if (msg_choice && (down & (KEY_LEFT | KEY_RIGHT))) {
+    if (msg_kind > MSG_YES_NO) {
+        int n = msgtop_answers(msg_kind), pen = message_pen(down), old = msg_answer;
+        if (down & KEY_LEFT)
+            msg_answer = (msg_answer + n - 1) % n;
+        else if (down & KEY_RIGHT)
+            msg_answer = (msg_answer + 1) % n;
+        else if (msg_kind == MSG_UP_DOWN && (down & (KEY_UP | KEY_DOWN)))
+            msg_answer = (down & KEY_DOWN) != 0;
+        if (pen >= 0)
+            msg_answer = pen;
+        else if ((down & KEY_B) && msgtop_cancel(msg_kind) >= 0)
+            msg_answer = pen = msgtop_cancel(msg_kind);
+        if (msg_answer != old || pen >= 0)
+            game_menu_sound(SND_CURSOR);
+        if (pen >= 0 || (down & KEY_A)) {
+            message_answered();
+            return 1;
+        }
+        return msg_answer != old;
+    }
+    if (msg_kind == MSG_YES_NO && (down & (KEY_LEFT | KEY_RIGHT))) {
         msg_answer ^= 1;
         game_menu_sound(SND_CURSOR);
         changed = 1;
@@ -1186,7 +1475,7 @@ static int message_input(uint32_t down)
         if (msg_rest && *msg_rest) { // the next page
             msg_page = msg_rest;
         } else {
-            if (msg_choice) { // the answer: flag 11:0x1F set = no (as the PS1's typewriter question)
+            if (msg_kind == MSG_YES_NO) {
                 if (down & KEY_TOUCH) {
                     touchPosition t;
                     touchRead(&t);
@@ -1194,11 +1483,8 @@ static int message_input(uint32_t down)
                 } else if (down & KEY_B) {
                     msg_answer = 1;
                 }
-                flag_set(11, 0x1F, msg_answer);
             }
-            message = NULL;
-            msgtop_hide();
-            picture = 0;
+            message_answered();
         }
         changed = 1;
     }
