@@ -1032,17 +1032,18 @@ Per frame the main loop (`0x80025058`) runs the player routine (`0x80039114`), t
   against one that can move (section 4, "Collision, pushing, crates").
 
 **DS port:** slopes rise one floor up to the floor in the type field (rooms 409: 5 and 6;
-it used to be taken as the rise). Stairs are walked like slopes rising ((type >> 6) & 31)
-floors from where Leon steps on. Leon's
-collision there counts only boxes on both floors his height at the next step lies between
-(`player_floors`, `source/main.c`): the walls beside the stairs are on all their floors, a
-wall of one floor reaching over the steps is not (room 103: a floor 2 wall over the top
-steps stopped him going up, not going down). The step onto the stairs already counts as on
-them, with their bottom as seen from where Leon stands: room 200's floor 0 box under the
-entrance landing reaches over the top steps and stopped him at the bottom step whenever a
-step went from before the stairs past their edge. (A walk over every stairs box of disc 1,
-5 lines x 8 step offsets each way: 99 of 1280 walks stuck before, 64 after; the 64 are on
-the stairs of 111 and 118 and stop the same way before and after, not looked into yet.)
+it used to be taken as the rise). Stairs are walked freely, without the button, from the lowest floor
+of their floor bits up to the floor in the type field (`0x8004d770` the bottom, `0x8004d728` the
+top; the field alone is not the rise: 116, 304 and 701 have stairs from floor 1 to 4). They are
+entered and left at their two ends only, each on its own floor (`stairs_stop`), count only while
+their box is on (room 111 folds its stairs up: flag 0) and only for Leon at their height, not under
+them (`on_stairs`); off them he is on a whole floor again. Leon's collision on them counts only
+boxes on both floors his height at the next step lies between (`player_floors`, `source/main.c`):
+the walls beside the stairs are on all their floors, a wall of one floor reaching over the steps is
+not (room 103: a floor 2 wall over the top steps). A wall of the lowest floor that fills the room
+under the stairs does not count before the bottom step either (`wall_under_stairs`; room 111's
+begins 140 before it). Walked on the PC over all 16 stairs, both ways: 31 of 31 come out on the
+right floor; 111, 116, 304 and 701 in melonDS too.
 
 The DS measures these shapes (`penetration`: triangles and the diamond as polygons, the
 stadiums by the distance to their axis); it used to take 1-5 as whole boxes (invisible walls

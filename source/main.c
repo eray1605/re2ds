@@ -2827,6 +2827,8 @@ static int32_t penetration(const RoomBox *b, int32_t x, int32_t z)
 // can always walk out of one he starts in (door exits lie close to walls).
 // mask: BOX_PLAYER for Leon, BOX_ENEMY for the enemies; floors: the floor
 // bits a box must all be on to count.
+static int wall_under_stairs(const RoomBox *w, int32_t x, int32_t z);
+
 static int blocked_for(uint16_t mask, uint32_t floors, int32_t from_x, int32_t from_z, int32_t x, int32_t z)
 {
     for (int i = 0; i < room.header->num_boxes; i++) {
@@ -2836,7 +2838,7 @@ static int blocked_for(uint16_t mask, uint32_t floors, int32_t from_x, int32_t f
         // only deeper in: whoever stands in a box (a zombie the script left in
         // room 101's window when it closed it again) may walk out and along it
         int32_t depth = penetration(b, x, z);
-        if (depth > 0 && depth > penetration(b, from_x, from_z))
+        if (depth > 0 && depth > penetration(b, from_x, from_z) && !(mask == BOX_PLAYER && wall_under_stairs(b, x, z)))
             return 1;
     }
     return 0;
@@ -2860,11 +2862,16 @@ int game_wall_at(int32_t x, int32_t y, int32_t z, int32_t r)
 
 // Slopes and stairs rise from the bottom edge (type >> 4) & 3 selects (0: x
 // min, 1: x max, 2: z min, 3: z max). A slope (PS1 0x8004ba54) rises one floor
-// to the floor (type >> 6) & 31; stairs rise by that many floors
-// (OpenBiohazard2 game/player.go).
+// to the floor (type >> 6) & 31; stairs from the lowest floor they are on to
+// that one (0x8004bc44 with 0x8004d728 and 0x8004d770).
 static int slope_inside(const RoomBox *b, int32_t x, int32_t z)
 {
     return b->w && b->d && x >= b->x && x <= b->x + b->w && z >= b->z && z <= b->z + b->d;
+}
+
+static int stairs_low(const RoomBox *b) // the floor they begin on
+{
+    return b->floors ? __builtin_ctz(b->floors) : 0;
 }
 
 // height above the bottom edge at (x, z)
@@ -2877,8 +2884,78 @@ static int32_t slope_rise(const RoomBox *b, int32_t x, int32_t z)
     case 2: frac = (z - b->z) * 4096 / b->d; break;
     default: frac = (b->z + b->d - z) * 4096 / b->d; break;
     }
-    int floors = b->shape == SHAPE_SLOPE ? 1 : (b->type >> 6) & 31;
+    int floors = b->shape == SHAPE_SLOPE ? 1 : ((b->type >> 6) & 31) - stairs_low(b);
     return (floors * FLOOR_HEIGHT * frac) >> 12;
+}
+
+// Stairs that are there: the scripts turn those of room 111 off while they are folded up
+static int is_stairs(const RoomBox *b)
+{
+    return b->shape == SHAPE_STAIRS && b->flag & BOX_PLAYER && b->floors;
+}
+
+// ... and Leon at (x, z) is on them, not on a floor under or over them
+static int on_stairs(int i, int32_t x, int32_t z)
+{
+    const RoomBox *b = &room.boxes[i];
+    if (!is_stairs(b) || !slope_inside(b, x, z))
+        return 0;
+    int32_t off = player.y - (stairs_low(b) * FLOOR_HEIGHT + slope_rise(b, x, z));
+    return player.slope == i || (off > FLOOR_HEIGHT / 2 && off < -FLOOR_HEIGHT / 2);
+}
+
+// Before one of their ends, within reach of it (the PS1 starts the climb from there by button): 1 the
+// lower, 2 the upper, 0 beside them or elsewhere
+static int stairs_end(const RoomBox *b, int32_t x, int32_t z, int32_t reach)
+{
+    int side = (b->type >> 4) & 3;
+    int32_t across = side & 2 ? x - b->x : z - b->z, width = side & 2 ? b->w : b->d;
+    int32_t along = side & 2 ? z - b->z : x - b->x, length = side & 2 ? b->d : b->w;
+    if (across < 0 || across > width)
+        return 0;
+    if (along < 0 && along >= -reach)
+        return side & 1 ? 2 : 1;
+    if (along > length && along <= length + reach)
+        return side & 1 ? 1 : 2;
+    return 0;
+}
+
+// Stairs are walls but for their ends, each on its own floor
+static int stairs_stop(int32_t from_x, int32_t from_z, int32_t x, int32_t z)
+{
+    int floor = player_floor();
+    for (int i = 0; i < room.header->num_boxes; i++) {
+        const RoomBox *b = &room.boxes[i];
+        if (!is_stairs(b))
+            continue;
+        int was = slope_inside(b, from_x, from_z), is = slope_inside(b, x, z);
+        if (was && !is && player.slope == i && !stairs_end(b, x, z, INT16_MAX))
+            return 1;
+        if (!was && is && b->floors >> floor & 1) {
+            int end = stairs_end(b, from_x, from_z, INT16_MAX);
+            if (!(end == 1 && floor == stairs_low(b)) && !(end == 2 && floor == (b->type >> 6 & 31)))
+                return 1;
+        }
+    }
+    return 0;
+}
+
+// A wall of the lowest floor that fills the room under the stairs: that of room 111 begins 140 before
+// the bottom step and kept him away from it
+#define STAIRS_REACH 850
+static int wall_under_stairs(const RoomBox *w, int32_t x, int32_t z)
+{
+    for (int i = 0; i < room.header->num_boxes; i++) {
+        const RoomBox *b = &room.boxes[i];
+        if (!is_stairs(b))
+            continue;
+        int low = stairs_low(b);
+        if (w->floors >> low & 1 && !(w->floors >> low >> 1 & 1) && player_floor() == low &&
+            slope_inside(w, b->x + b->w / 2, b->z + b->d / 2) &&
+            (slope_inside(b, x, z) || stairs_end(b, x, z, STAIRS_REACH) == 1))
+            return 1;
+    }
+    return 0;
 }
 
 // The floors Leon's collision counts for a step to (x, z): his own, or on
@@ -2887,26 +2964,16 @@ static int32_t slope_rise(const RoomBox *b, int32_t x, int32_t z)
 // reaches over the steps would stop him (room 103: a floor 2 wall over the
 // top steps, going up only - going down he started inside it and walked out).
 // The walls beside the stairs are on all their floors and still count.
-// The step onto stairs counts as on them, their bottom as seen from where
-// Leon stands: taken as his own floor, the floor 0 box under room 200's
+// The step onto stairs counts as on them: taken as his own floor, the floor 0 box under room 200's
 // entrance landing, which reaches over the top steps, stopped him at the
 // bottom step whenever a step went from before the stairs to past its edge.
 static uint32_t player_floors(int32_t x, int32_t z)
 {
-    int s = player.slope;
-    int32_t base = player.slope_base;
-    if (s < 0 || !slope_inside(&room.boxes[s], x, z)) {
-        s = -1;
-        for (int i = 0; i < room.header->num_boxes && s < 0; i++) {
-            const RoomBox *b = &room.boxes[i];
-            if (b->shape == SHAPE_STAIRS && slope_inside(b, x, z)) {
-                s = i;
-                base = player.y - slope_rise(b, player.x, player.z);
-            }
-        }
-    }
-    if (s >= 0 && room.boxes[s].shape == SHAPE_STAIRS) {
-        int32_t h = -(base + slope_rise(&room.boxes[s], x, z)); // above floor 0
+    for (int i = 0; i < room.header->num_boxes; i++) {
+        const RoomBox *b = &room.boxes[i];
+        if (b->shape != SHAPE_STAIRS || !on_stairs(i, x, z))
+            continue;
+        int32_t h = -(stairs_low(b) * FLOOR_HEIGHT + slope_rise(b, x, z)); // above floor 0
         int lo = h > 0 ? h / -FLOOR_HEIGHT : 0, hi = h > 0 ? (h - FLOOR_HEIGHT - 1) / -FLOOR_HEIGHT : 0;
         return (1u << (lo > 31 ? 31 : lo)) | (1u << (hi > 31 ? 31 : hi));
     }
@@ -2915,16 +2982,17 @@ static uint32_t player_floors(int32_t x, int32_t z)
 
 static int blocked(int32_t from_x, int32_t from_z, int32_t x, int32_t z)
 {
-    return blocked_for(BOX_PLAYER, player_floors(x, z), from_x, from_z, x, z);
+    return blocked_for(BOX_PLAYER, player_floors(x, z), from_x, from_z, x, z) || stairs_stop(from_x, from_z, x, z);
 }
 
-// Height on slopes and stairs. A slope's bottom is the floor below its top;
-// on stairs the bottom height is taken when Leon steps onto them.
+// Height on slopes and stairs. A slope's bottom is the floor below its top.
 static void update_height(void)
 {
     for (int i = 0; i < room.header->num_boxes; i++) {
         const RoomBox *b = &room.boxes[i];
         if (!is_slope(b) || !slope_inside(b, player.x, player.z))
+            continue;
+        if (b->shape == SHAPE_STAIRS && !on_stairs(i, player.x, player.z))
             continue;
         // a slope is set at its own height: only for Leon on one of its floors
         // (room 409 has its ramps four floors up)
@@ -2933,12 +3001,14 @@ static void update_height(void)
         int32_t rise = slope_rise(b, player.x, player.z);
         if (b->shape == SHAPE_SLOPE)
             player.slope_base = (((b->type >> 6) & 31) - 1) * FLOOR_HEIGHT;
-        else if (player.slope != i)
-            player.slope_base = player.y - rise;
+        else
+            player.slope_base = stairs_low(b) * FLOOR_HEIGHT;
         player.slope = i;
         player.y = player.slope_base + rise;
         return;
     }
+    if (player.slope >= 0) // off them: on a whole floor again
+        player.y = player_floor() * FLOOR_HEIGHT;
     player.slope = -1;
 }
 
@@ -6263,6 +6333,7 @@ static const struct {
     uint8_t stage, room, cam, item, amount; // item: what it takes
     int16_t x, z, dir;                      // dir: DS units
     uint8_t flags[3][2];                    // set to 1; { 0, 0 } none
+    uint8_t floor;
 } room_tests[] = {
     { "20B  Safe (2-2-3-6)", 2, 0x0B, 10, 0, 0, -11800, -13400, 24576, { { 0 } } },
     { "213  Power panel (80)", 2, 0x13, 4, 0, 0, -24200, -12800, 24576, { { 0 } } },
@@ -6273,6 +6344,10 @@ static const struct {
     { "201  Drawer (Small Key)", 2, 0x01, 4, 0x1F, 3, -25492, -18379, 24576, { { 0 } } },
     { "113  Drawer (Small Key)", 1, 0x13, 2, 0x1F, 3, -15025, -18487, 8192, { { 0 } } },
     { "10E  Drawer (open: Crank)", 1, 0x0E, 0, 0, 0, -25950, -15000, 8192, { { 0 } } },
+    { "111  Stairs", 1, 0x11, 1, 0, 0, -26117, -25100, 24576, { { 4, 0x4A } }, 0 },
+    { "116  Stairs", 1, 0x16, 1, 0, 0, -14700, -20553, 16384, { { 0 } }, 1 },
+    { "304  Stairs", 3, 0x04, 1, 0, 0, -15900, -18905, 16384, { { 0 } }, 1 },
+    { "701  Stairs", 7, 0x01, 2, 0, 0, -19899, -3700, 8192, { { 0 } }, 1 },
 };
 #define ROOM_TESTS ((int)(sizeof(room_tests) / sizeof(room_tests[0])))
 
@@ -6299,7 +6374,8 @@ static int room_test(void) // 1: in a room, 0: to the title
         if (room_tests[n].flags[i][0])
             flag_set(room_tests[n].flags[i][0], room_tests[n].flags[i][1], 1);
     setBrightness(1, -16); // the old picture while it loads; it fades in
-    enter_room(room_tests[n].stage, room_tests[n].room, room_tests[n].x, 0, room_tests[n].z, room_tests[n].dir,
+    enter_room(room_tests[n].stage, room_tests[n].room, room_tests[n].x, room_tests[n].floor * FLOOR_HEIGHT,
+               room_tests[n].z, room_tests[n].dir,
                room_tests[n].cam);
     new_game_room();
     return 1;
