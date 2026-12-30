@@ -389,6 +389,12 @@ This is why a missing character (e.g. the partner before this session) freezes s
   back `bg_ram` (or the panned view). So `bg_ram` must hold what the game shows. `flush` sends the
   RAM copy `fb[256*192]` with the palette from `menu/items.bin`. While a menu is open
   `show_camera_view` and `pan_show` do not touch the screen.
+- The status screen (`redraw`) has the things only: who is played, the condition and the weapon in
+  hand are on the upper screen all the time. Same look as up there: `screen_ground`, `panel`, the
+  PS1's message font (`font_draw`, `text`, `text_lines`). The icons' palette has no free entry, so
+  `free_colours` joins the 39 nearest colours at the start: 32 for the ground (it beats with the
+  upper one), 7 for the text; icons, portraits and pictures go through `now_colour`. Item box and
+  lists (`menu_choose`, it scrolls after ten lines) are drawn the same way. "Back" can be tapped.
 - States: `focus` (inventory open, pauses the game), `message` (text box; paged), `picture`
   (CHECK picture, an item found). The status screen shows with `focus` or `picture`; a message
   alone lies over the game (`msgtop.c`, sprites).
@@ -397,8 +403,8 @@ This is why a missing character (e.g. the partner before this session) freezes s
 - Text: `text_wrapped` stops at `\f` (page) and `\v` (question); `draw_message` shows a page
   (4 lines; 3 + YES/NO for questions). Left/right selects; A confirms, B = no; the answer is
   written to flag 11:0x1F before the message closes (scripts check it right after).
-- Inventory: 8 slots, 10 with the side pack (`inventory_slots()`, flag 8:0x3f), and Leon's own item (the lighter, flag 3:0xa2) in a box beside the
-  condition; commands EQUIP/USE/CHECK/COMBINE, combining weapon + ammo and herbs. Large weapons take two
+- Inventory: 8 slots, 10 with the side pack (`inventory_slots()`, flag 8:0x3f), and Leon's own item (the lighter, flag 3:0xa2) in a box under the
+  last column; commands EQUIP/USE/CHECK/COMBINE, combining weapon + ammo and herbs. Large weapons take two
   slots, gaps close (all in script.c, engine-notes.md 2 "Slots"; `tests/player_host.c`). USE heals
   (herbs, spray) or uses an item at an item AOT (type 6, flag 10:item -> variable 2), see
   engine-notes.md section 1.
