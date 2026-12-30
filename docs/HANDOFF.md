@@ -231,7 +231,8 @@ In order of work:
     silent because they are spawned by the exec script after `enter_room`). Dog footsteps
     from EDD flag 0x40000.
 13. **Message pages and yes/no**: converter keeps `0xFD` (new page -> `\f`) and `0xFB`
-    (question -> `\v`); `menu.c` pages, YES/NO, answer in flag 11:0x1F.
+    (question -> `\v`); `menu.c` pages, YES/NO, answer in flag 11:0x1F. The other answers (digits,
+    up / down, ...) came on 30 December 2026: engine-notes "Messages".
 14. **`aot_on` opcode** (scd_op_47) implemented -> calls the AOT handler; many rooms use it for
     puzzle rewards and scripted door use.
 15. **Hall terminal** (AOT type 14, `terminal_door_lock_service`): "DOOR LOCK SERVICE", needs the
@@ -376,11 +377,24 @@ This is why a missing character (e.g. the partner before this session) freezes s
 
 - `lcdMainOnBottom`: the game (main engine) is below, the map (sub engine, 8 bpp bitmap) above,
   always (`map_live`, `menu_upper`), with the subtitles over its bottom.
+- `menu_hud`: the upper screen's look, after RE: Deadly Silence (our own design, no picture of that
+  game is used). The ground behind the map is 32 shades (`MENU_GROUND`, entries 208-239 of the upper
+  palette; `menu_ground` gives the shade of a pixel, `menu_ground_dark` the one of tabs and shadows).
+  `ground_palette` alone colours it every frame: the condition, its beat, a flash with a hit. Under
+  the map (from `MENU_HUD_Y`; `map_draw` keeps clear of it) the bar: portrait, condition with the
+  ECG, weapon and rounds in the PS1's message font (`msgtop_glyph`). It uses the subtitles' buffer
+  and entries 66-207, given out as the pictures need them (`hud_col`, `hud_rgb`).
 - Menus take the lower screen from the game: `game_lower_menu(1)` (main.c) keeps the picture's
   palette, turns the 3D layer off and undoes shake and brightness; `game_lower_menu(0)` brings
   back `bg_ram` (or the panned view). So `bg_ram` must hold what the game shows. `flush` sends the
   RAM copy `fb[256*192]` with the palette from `menu/items.bin`. While a menu is open
   `show_camera_view` and `pan_show` do not touch the screen.
+- The status screen (`redraw`) has the things only: who is played, the condition and the weapon in
+  hand are on the upper screen all the time. Same look as up there: `screen_ground`, `panel`, the
+  PS1's message font (`font_draw`, `text`, `text_lines`). The icons' palette has no free entry, so
+  `free_colours` joins the 39 nearest colours at the start: 32 for the ground (it beats with the
+  upper one), 7 for the text; icons, portraits and pictures go through `now_colour`. Item box and
+  lists (`menu_choose`, it scrolls after ten lines) are drawn the same way. "Back" can be tapped.
 - States: `focus` (inventory open, pauses the game), `message` (text box; paged), `picture`
   (CHECK picture, an item found). The status screen shows with `focus` or `picture`; a message
   alone lies over the game (`msgtop.c`, sprites).
@@ -389,8 +403,8 @@ This is why a missing character (e.g. the partner before this session) freezes s
 - Text: `text_wrapped` stops at `\f` (page) and `\v` (question); `draw_message` shows a page
   (4 lines; 3 + YES/NO for questions). Left/right selects; A confirms, B = no; the answer is
   written to flag 11:0x1F before the message closes (scripts check it right after).
-- Inventory: 8 slots, 10 with the side pack (`inventory_slots()`, flag 8:0x3f), and Leon's own item (the lighter, flag 3:0xa2) in a box beside the
-  condition; commands EQUIP/USE/CHECK/COMBINE, combining weapon + ammo and herbs. Large weapons take two
+- Inventory: 8 slots, 10 with the side pack (`inventory_slots()`, flag 8:0x3f), and Leon's own item (the lighter, flag 3:0xa2) in a box under the
+  last column; commands EQUIP/USE/CHECK/COMBINE, combining weapon + ammo and herbs. Large weapons take two
   slots, gaps close (all in script.c, engine-notes.md 2 "Slots"; `tests/player_host.c`). USE heals
   (herbs, spray) or uses an item at an item AOT (type 6, flag 10:item -> variable 2), see
   engine-notes.md section 1.
@@ -401,13 +415,15 @@ This is why a missing character (e.g. the partner before this session) freezes s
 - `map_page(stage0, room)` = PS1 `FUN_80069cbc`; `map_piece(page, room)` = `FUN_80069fb4`.
 - `map_seen[20]` bits = visited pieces, saved in the save, set by `map_mark_room`
   every tick.
-- `map_live(redraw)`: loads the page image (64 KB, 4bpp values expanded to 8 bpp), composes
-  the title strip and all pieces at 4/5 scale into a 256x192 buffer, blinks the current room
-  via palette (`map_palette`), redraws only when the key (page, piece, seen bits) changes.
+- `map_live(redraw)`: loads the page image (64 KB, 4bpp values expanded to 8 bpp), composes it into
+  a 256x192 buffer: the ground, `map_head` (place and floor in the message font, the scale, the
+  compass `map_compass` in a corner where no room lies; the PS1's large title and slanting compass
+  are not used), all pieces
+  with a shadow at 4/5 scale. The current room blinks via the palette (`map_palette`); it is redrawn
+  only when the key (page, piece, seen bits) changes.
 - Colours are our own (the PS1 makes its CLUTs at run time). Pixel values in pieces are kinds:
-  1 floor, 4 walls, 2/3/5 stairs/furniture, 8 doors, 14/15 highlights.
-- Touch on the title strip (y < 30) flips to the next page with a visited room; other touches
-  open the inventory (handled in `menu_frame`).
+  1 floor, 4 walls, 2/3/5 stairs/furniture, 8 doors, 14 a landing (a guess), 15 highlights.
+- Y turns to the next page with a visited room or a found map (`map_live`).
 
 ### 4.8 Saving (`save.c`, `save.h`)
 
@@ -603,6 +619,10 @@ script.c/enemy.c, add a stub to all four host tests** (this session added
 ### 7.3 Compile check of the DS build
 
 `make clean && make WARN=1` reports what the room scripts want and the port lacks (`script_warn`).
+
+`make clean && make ROOMTEST=1` starts with a list of rooms (`room_tests[]`, `room_test` in main.c):
+Leon stands at or near the thing to test with the item it needs. B: the normal title; L + SELECT in
+the game: back to the list. Another room is one more line of the table. Not for releases.
 `make ...` must build with no warnings (the Makefile uses `-Wall`). Unused static functions
 produce warnings -> remove them.
 
@@ -696,8 +716,8 @@ bit 0x1F set = NO), 32 = 0x800cc51c (cleared), 33 = 0x800cc520 (map found).
 
 ### 8.3 Message codes (room message text)
 
-`0xFC` newline, `0xFD arg` new page (we write `\f`), `0xFB arg` yes/no question follows (we write
-`\v`), `0xFA arg` start code. Converter `rdt2json.py` keeps `\f` and `\v`; `menu.c` pages them.
+`0xFC` newline, `0xFD arg` new page (we write `\f`), `0xFB arg` a question follows (we write
+`\v`, and the low nibble of arg as a digit when it is not 0: which answers, engine-notes "Messages"), `0xFA arg` start code. Converter `rdt2json.py` keeps `\f` and `\v`; `menu.c` pages them.
 
 ### 8.4 Rules for porting
 

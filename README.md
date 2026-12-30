@@ -19,7 +19,7 @@ Playable from the opening movie through Leon's disc 1 rooms:
 
 - **World:** all 125 rooms of disc 1 – pre-rendered backgrounds with depth masks, camera
   switches, collision, floors / stairs / slopes, doors with their 3D door animations, locks
-  and keys, room objects (items lying around, gates).
+  and keys, room objects (items lying around, gates), lockers and drawers that open.
 - **Leon:** tank controls, walk / run / turn with the original turn rates and health
   animations, pose blending, climbing / jumping down, aiming with auto-aim (standing enemies
   before those on the ground), firing with muzzle flash and casings, reloading, the empty
@@ -27,10 +27,13 @@ Playable from the opening movie through Leon's disc 1 rooms:
 - **Enemies:** every type the rooms of disc 1 use, after the PS1's own code: zombies, dogs,
   crows, lickers, spiders, Ivy, moth, cockroaches, the alligator, Mr X and all forms of G;
   the partner (Ada) and the people moved by the room scripts.
-- **Scenarios:** Leon A and Leon B, NORMAL and EASY, the parts played as Ada.
+- **Scenarios:** Leon A and Leon B, NORMAL and EASY, the parts played as Ada; The 4th Survivor
+  (HUNK, To-fu) once earned.
 - **Scripts:** a SCD bytecode interpreter covering every opcode used on disc 1: flags,
   threads, AOTs, items, messages, cutscenes (`plc_*`), camera cuts, voices, effects.
-- **Two screens:** the map always on the upper one, the game on the lower one.
+- **Two screens:** the map always on the upper one, over a ground in the colour of the condition
+  (green, yellow, red, violet when poisoned) that beats with the heart, as in RE: Deadly Silence;
+  under it the portrait, the ECG, the weapon in hand and its rounds. The game is on the lower one.
 - **Status screen** (START, over the game, with touch): inventory, equip, check with the item pictures,
   combine (loading weapons, mixing herbs), the item box, the files, menu sounds.
 - **Title and options:** LOAD GAME / NEW GAME / OPTION; control type, stereo or mono, volumes.
@@ -76,7 +79,7 @@ Main engine modules:
 | `sound.c`, `music.c` | sound banks, voices, the music sequencer |
 | `movie.c` | movie player (FMV) |
 | `save.c` | save games and settings on the SD card |
-| `assets.c` | file loading from NitroFS |
+| `assets.c`, `subs.c` | file loading from NitroFS; the subtitles |
 
 ## Building
 
@@ -136,7 +139,7 @@ python3 -I tools/extract_psx_iso.py "/mnt/c/Users/YourName/Downloads/Resident Ev
 Tips: `ls /mnt/c/Users/` shows the Windows user names, and the **Tab** key completes a path
 while you type it.
 
-**4. Convert the game data** (a few minutes; fills `nitrofiles/`, about 420 MB):
+**4. Convert the game data** (a few minutes; fills `nitrofiles/`, about 380 MB):
 
 ```bash
 tools/build_assets.sh build/disc1
@@ -233,7 +236,7 @@ need them like that.
 | SELECT | the options |
 | START | opens and closes the inventory (pauses the game); skips a movie |
 | Y | the map: the next floor you have been to |
-| touch | select in the inventory, the other menus and YES / NO questions |
+| touch | select in the inventory, the other menus and questions; tap the digits of the safe, push the switches of the power panel |
 | L in the inventory | the documents (files) found so far |
 | A / B while reading a document | next page / close (left: page back) |
 
@@ -267,7 +270,7 @@ keeps the ROM there padded to 512 MB.)
 ## If it does not start
 
 - **Emulator:** use melonDS. Other emulators (DeSmuME, NO$GBA, DraStic) are not tested; the
-  ROM is about 440 MB and reads its data from the cartridge while it plays.
+  ROM is about 390 MB and reads its data from the cartridge while it plays.
 - **Real hardware:** a DSi or 3DS with TWiLight Menu++, or a DS flashcart, from an SD card with
   room for the whole ROM (tested on a DSi XL). Start it from the menu like any other `.nds`.
 - **`ERROR: NitroFS init failed`** – the game cannot read its data. In melonDS with DLDI on
@@ -298,7 +301,7 @@ cc -Itests/stubs -Isource tests/cutscene_host.c source/script.c source/enemy.c s
 build/cutscene_host nitro:/room/room1010.bin 0x16 1200
 ```
 
-The others (`save_host.c`, `options_host.c`, `ending_host.c`, `player_host.c`, `music_host.c`, …) have
+The safe and the power panel, answered with pen and pad: `tests/puzzle_host.c`. The others (`save_host.c`, `options_host.c`, `ending_host.c`, `player_host.c`, `music_host.c`, …) have
 their build line at the top of the file.
 
 `tools/scd_disasm.py ROOM1010.RDT` disassembles a room's scripts; `--check` validates the jump

@@ -17,6 +17,8 @@ void menu_focus(int on);
 int menu_has_focus(void);
 // messages (room texts, items) in the text box; A / B / touch closes them
 void menu_message(const char *text);
+// the question is about a switch in the picture, its middle there: the pen moves it (x < 0: none)
+void menu_message_lever(int x, int y);
 int menu_message_open(void);
 // A choice over the whole lower screen (yes / no, save slots): up / down and
 // A or touch pick a line, B cancels if allowed (-1). Runs until answered,
@@ -38,6 +40,13 @@ void menu_upper(const uint8_t *pixels, const uint16_t *palette);
 void menu_upper_clear(void);
 // 1 once after the upper screen was drawn over: the map has to be drawn again
 int menu_upper_dirty(void);
+// The strip under the map: who, the condition, the weapon. map: the 256 x 192 picture under it or
+// NULL; fresh: that was drawn anew. Every frame, before menu_subtitle.
+#define MENU_HUD_Y 152
+#define MENU_GROUND 208         // the upper palette's 32 shades of the ground, in the condition's colour
+int menu_ground(int x, int y);  // the ground's shade there
+int menu_ground_dark(int x, int y); // ... behind writing, and as a shadow
+void menu_hud(const uint8_t *map, int fresh, int hp);
 // ammunition for the weapon in hand in the inventory; load it (the reload)
 int inventory_spare_ammo(void);
 void inventory_reload(void);

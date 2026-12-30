@@ -1,11 +1,10 @@
 # re2ds – checklist of what is still missing
 
-As of 2026-12-27, branch `feature/partner` with a large uncommitted stack. Every room of Leon's
-disc 1 loads, its scripts run without an unknown opcode or a hang in `tests/script_host.c`, and
-every enemy type the rooms spawn has a handler; Leon A should be playable from the opening to the
-results screen in principle, but nobody has played it through since the enemies were rewritten.
-What is left is mostly script state the engine does not provide (group A), details (B) and testing
-(C). Each item names what is missing, the room or type, the place in the code, the source of the
+As of 2026-12-30, branch `feature/stairs`. Every room of Leon's disc 1 loads,
+its scripts run without an unknown opcode or a hang in `tests/script_host.c`, and every enemy type the
+rooms spawn has a handler; nobody has played Leon A through since the enemies were rewritten.
+What is left is mostly details (B) and testing (C); a tick with "not seen in the game yet" means
+written, not proven. Each item names what is missing, the room or type, the place in the code, the source of the
 claim and an effort guess: **S** hours, **M** a day or a few, **L** a week or more. "Scan" as the
 source means: found by reading all 125 room scripts against the code, not in any other document.
 **(unverified)** marks what could not be checked in the code; the effects described in group A are
@@ -13,6 +12,12 @@ read from the scripts, not seen in the game. (B) after a room means Leon's B sce
 the other docs call open but that the code already has are not listed; see D for those docs.
 
 ## A. Missing or wrong, noticeable in play
+
+Stairs (found 30 December 2026 by walking the room boxes with the engine's own collision code):
+
+- [x] Stairs that begin above floor 0 rose one floor too many: in 116, 304 and 701 Leon came out on floor 5 instead of 4, where the doors and the scene of 304 want floor 4. **Done**, walked in melonDS (`slope_rise`, main.c; engine-notes.md 10).
+- [x] 111: from floor 0 he could not step onto the stairs, and they counted while folded up. **Done**; up and down walked in melonDS, the folded stairs not seen in the game yet.
+- [x] Stairs could be entered from the side, from under them and left between two floors. **Done** (`stairs_stop`).
 
 Affecting many rooms (do these first):
 
@@ -117,8 +122,27 @@ Host-tested at best.
 The two screens (30 December 2026), anywhere:
 
 - [ ] The game below, the map above. START: the item window in place of the game, the map stays; START / B: the room comes back whole, also while the picture shakes (train, lift) and in rooms with a tall picture (200, 303).
+- [ ] The item window in the look of the upper screen: every condition's colour, side pack, large weapons, E on the weapon in hand, commands that do nothing are dark, "Back" by touch; item box; files and saves (the list scrolls). Opening, tapping, CHECK and Back were run in melonDS.
 - [ ] An item found: its picture with the question; a message; CHECK; the files (L) and back; SELECT; the item box; the typewriter; LOAD at the title.
 - [ ] Subtitles over the map, the map whole again after them. Y: the next floor.
+- [ ] The upper screen (`menu_hud`): the ground in the colour of the condition, its beat, the flash with a hit; portrait, ECG, weapon and rounds; it follows poison, healing, firing, another weapon, Ada. FINE with the handgun was seen in melonDS, the others on the PC only.
+
+Things on bodies and objects (30 December 2026; until then their areas were looked for at the room's origin):
+
+- [ ] 103: Brad's Special Key; 109, 20C, 507, 602: what lies on the dead can be taken.
+- [ ] 20D, 40A: the shelves with a switch.
+
+Lockers and desks (30 December 2026; until then none could be opened, and what lies in them was seen through the door):
+
+- [x] 115 (the weapon locker, open) and 201 (Small Key): closed, open with the item, the question, closed again. Seen in melonDS with test builds.
+- [x] 113 (Small Key) and 10E (its script opens the drawer: no key asked) the same way: seen in the log of a self-playing build.
+- [ ] 502 and 505: the item in the box is found but not seen, as on the PS1.
+
+Questions with other answers than yes / no (30 December 2026; until then the safe could not be opened and the shelf of 112, the clothes of 208 and the locker of 214 lacked answers). `tests/puzzle_host.c` plays the first two on the PC with pen and pad. `make ROOMTEST=1` starts in front of each of them. Not seen on a DS yet:
+
+- [ ] 20B: the safe, 2-2-3-6 with the pad; a wrong number. (Tapped in melonDS: it opens.)
+- [ ] 213: the power panel. The frame lies on the switch asked about; push, tap, buttons, pad; the needle on 80.
+- [ ] (Each worked once in a self-playing build: the shelf moves, the guns are taken.) 112 (Left / Right / No), 208 (Left / Right / Cancel; Yes / No / Original), 214 (Machine Gun / Side Pack).
 
 Leon A, in the order of the game:
 
@@ -138,7 +162,7 @@ Leon A, in the order of the game:
 - [ ] 201, 204, 20D, 20E, 211, 215: lickers again. See: the one outside the window in 201, the one on the ceiling in 204, climbing down, lying low after a hit.
 - [ ] 113: licker `0x24`. See: the same behaviour as `0x22`, tougher.
 - [ ] 20F, 211, 212, 216, 21A, 305: dogs; let one kill you once. See: run, leap, bite, being thrown, the death scene; in 21A they circle behind the fence, leap at it (it shakes) and break out.
-- [ ] 205: pass the wall with the arms close by. See: they grab, Leon tears free, no event without a hold (fails until A is fixed).
+- [ ] 205: pass the wall with the arms close by. See: they grab, Leon tears free, no event without a hold.
 - [ ] 211: crows and dogs in one room. See: all of them visible, no missing model.
 - [ ] 20E: walk past the mirror. See: Leon's reflection in the right place and size.
 - [ ] 207: enter, leave, come back. See: four zombies each time, with sound (memory is tight here).
@@ -181,7 +205,7 @@ Leon B:
 - [x] `save_write` (save.c) overwrites the only file with all 12 slots; power loss while saving loses every save. Write a second file first, then swap. Source: code. **S** **Done** (`re2ds.tmp` first, `tests/save_host.c`).
 - [x] Frame time, counted in a simulated ARM9 (DS code, caches of 8 / 4 KB, 46 cycles a miss; the geometry engine's own time is not in it): on average 17.6 ms in 40B with 24 cockroaches in view (single frames 19.2) and 13.8 in 100 with six zombies (18.8), of the 16.7 a frame has. Now 10.4 (11.9) and 6.1 (9.5): a bone's three turns are one matrix (`model_turn`, turn.c, in the ITCM with the enemies' `draw_bone`), lines, round and slanted boxes, `camera_sees` and the effects' corners in whole numbers. **Done, not seen in the game yet.** See: nobody looks bent, walls of rooms 100, 103 (round and slanted boxes) as before, enemies do not vanish at the edge of the picture. Largest part left: `game_light_character`, 150000 cycles in 40B.
 - [ ] Performance on a real DS is not measured with many enemies (40B, 207, 610, 704). Measure with `make clean && make DEBUG_HEAP=1`: milliseconds, vertices and polygons of the frame and the most of the room stand over the upper screen. **M**
-- [x] Vertex and polygon budgets counted for every room (`tools/gx_budget.py`): 40B, 207, 211, 610 and 704 fit with everybody in one view. Only 700 (five `0x17` and Sherry), 205 (ten crows) and 30B go over the limit of `enemy_draw` when all of them meet in one view: the farthest one is missing then. **Done, by calculation, not seen in the game yet.**
+- [x] Vertex and polygon budgets counted for every room (`tools/gx_budget.py`): 40B, 207, 211, 610 and 704 fit with everybody in one view. Only 700 (five `0x17` and Sherry), 205 (ten arms, type `0x2d`) and 30B go over the limit of `enemy_draw` when all of them meet in one view: the farthest one is missing then. **Done, by calculation, not seen in the game yet.**
 - [x] Main memory (2942 KB of heap): `tools/heap_rooms.py` counts what every room needs; the fullest is 617 with 2546 KB. What failed was a heap in pieces: the old room goes before the new one loads now, equal animation sets are loaded once, what stays is loaded first, 80 KB less of fixed buffers, and the map's buffers go when a file does not fit. **Done, not seen in the game yet.** See: many doors in a row, 603, 604 and 617 with all sounds; the map still comes up on the lower screen. A failed file is named by `make DEBUG_HEAP=1`.
 - [x] `MAX_TYPES` is 4 models at once (enemy.c, `load_type`): enough. `tools/room_spawns.py` walks the scripts of every room: 110, 211, 303 and 610 name five types in branches that exclude each other; at most three meet in a visit, later events and what enemies spawn included. **Done.**
 - [x] Flag 1:`0x1b`: the black bars over scenes, and no status screen while they are there or a script holds the controls (`bars_draw`, main.c; `menu_frame`, menu.c). A new room clears it as on the PS1 (`script_room_enter`). **Done, not seen in the game yet.** See: bars in 101, 301; START does nothing in a scene; no bars left after 601, 607.
@@ -201,25 +225,5 @@ Leon B:
 
 ## E. Git
 
-State: 20 changed files (about +14700 / -2200 lines) on `feature/partner`, last commit `3cc25b9`;
-`develop` is ahead by PR #38. Each part goes into its own feature branch with a PR into `develop`,
-only after it was tested in the game. `enemy.c` and `main.c` are touched by nearly every part, so
-they have to be staged in pieces, and each step must build. Never commit the ROM, `nitrofiles/` or
-`build/`.
-
-- [ ] Bring the work onto the current `develop` (PR #38) first. **S**
-- [ ] Add the untracked `source/hit_tables.h`; without it a fresh checkout does not build. **S**
-- [ ] PR: hit tables, weapon damage, EASY / NORMAL. **M**
-- [ ] PR: zombies (new states, fire, split, headless). **M**
-- [ ] PR: Leon knocked down, thrown, shadow. **S**
-- [ ] PR: crow. **S**
-- [ ] PR: licker. **S**
-- [ ] PR: dog, spider, poison. **S**
-- [ ] PR: partner health, bites and death, save version 7 (`save.c`, `save.h`). **M**
-- [ ] PR: Mr X. **S**
-- [ ] PR: embryo, G adult, G1, G2, `0x33`, last form. **M**
-- [ ] PR: `0x2b` with the rocket scene. **S**
-- [ ] PR: train, `0x36` / `0x37`, with `tools/em2ds.py` and `tools/model2ds.py`. **M**
-- [ ] PR: alligator, moth, larvae, cockroaches, Ivy and vines. **M**
-- [ ] PR: host tests, docs and this list. **S**
-- [ ] Release afterwards: `develop` into `main`, as described in HANDOFF.md. **S**
+- [ ] Into `develop`, in this order: PR #41 (lockers, puzzles, upper screen), the item window, the stairs.
+- [ ] Release afterwards: `develop` into `main`, as described in HANDOFF.md.

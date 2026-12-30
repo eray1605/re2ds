@@ -3,7 +3,9 @@
 // The game and the menus are on the lower screen (the main engine), the map on the upper one (the
 // sub engine: BG3, an 8 bpp bitmap in VRAM H + I, exactly 256 x 192). A menu is drawn into a RAM
 // copy, in the palette of the PS1 item icons, and sent over the room's picture when it changed
-// (game_lower_menu, main.c). Text uses libnds' 8 x 8 console font.
+// (game_lower_menu, main.c). Its look is the upper screen's (menu_ground, menu_hud): the ground in
+// the condition's colour, the PS1's message font. Who is played, the condition and the weapon in
+// hand are up there, so the status screen has the things only.
 #include <nds.h>
 #include <stdio.h>
 #include <string.h>
@@ -18,9 +20,8 @@
 #define ICON_H 30
 #define PICTURES_MAGIC 0x31504952 // "RIP1"
 
-enum { C_BLACK, C_DARK, C_GREY, C_LIGHT, C_WHITE, C_GREEN, C_YELLOW, C_RED, C_DIM_GREEN, C_DIM_YELLOW, C_DIM_RED };
 enum { CMD_EQUIP, CMD_USE, CMD_CHECK, CMD_COMBINE, NUM_CMDS };
-static const char *const cmd_names[NUM_CMDS] = { "EQUIP", "USE", "CHECK", "COMBINE" };
+static const char *const cmd_names[NUM_CMDS] = { "Equip", "Use", "Check", "Combine" };
 
 extern const u8 default_font_bin[];
 
@@ -29,10 +30,10 @@ static int dirty, bg = -1, debug_mode; // bg: the upper screen's bitmap
 static int upper_dirty;                // the map has to be drawn again
 static uint32_t last_inv;
 static uint8_t *data;
-static const uint8_t *ui;              // ui colour indices
-static const uint8_t *icons;
+static uint16_t *colours;              // the icons' palette, entries given up for the ground and the text
+static uint8_t *icons;
 static const uint16_t *name_offs;
-static const uint8_t *portrait;
+static uint8_t *portrait;
 static int portrait_w, portrait_h;
 static const char *names;
 static int num_icons, num_names;
@@ -41,10 +42,10 @@ static int cmd_sel;
 static const char *message;
 static const char *msg_page;    // the page of the message on screen
 static const char *msg_rest;    // where the next page starts, NULL: this is the last
-static int msg_choice;          // the last page asks yes / no
-static int msg_answer;          // 0 yes, 1 no
+static int msg_kind = -1;       // the last page asks: which answers (msgtop.h), -1 none
+static int msg_answer;          // 0 yes, 1 no; or the number of the answer
+static int lever_x = -1, lever_y, lever_from; // the switch asked about; where the pen took it, -1 not
 static char info[96];                  // text box when no message is open
-static int ecg_phase;
 static int combine_from = -1;          // COMBINE picked on this slot: choosing the other
 // menu/pictures.bin (tools/itps2ds.py): only the picture shown is read (the
 // whole file, 787 KB, took the room a full room's models and sounds needed -
@@ -64,38 +65,160 @@ void game_player_heal(int item, int amount); // main.c: HP up, to the maximum
 int game_player_max_hp(void);                // ... which it is
 void game_item_use(int item);        // main.c: USEd at an item AOT (variable 2)
 
-static int col(int c) { return ui ? ui[c] : (c == C_WHITE ? 255 : 0); }
+// ------------------------------------------------------------ drawing
+#define GROUNDS 32
+static uint8_t low_ground[GROUNDS];     // the lower palette's entries for menu_ground's shades
+static uint8_t low_white[8], low_dim[8]; // for the font's shades 1-7: white, grey
+static uint8_t low_off[8];              // ... what cannot be chosen
+#define WHITE_EDGE (-1)
 
-static void fill(int x, int y, int w, int h, int c)
+static void fill(int x, int y, int w, int h, int entry)
 {
     for (int j = y; j < y + h && j < 192; j++)
         if (j >= 0)
-            memset(fb + j * 256 + x, col(c), w);
+            memset(fb + j * 256 + x, entry, (size_t)w);
     dirty = 1;
 }
 
-static void frame(int x, int y, int w, int h, int c)
+static void frame(int x, int y, int w, int h, int entry)
 {
-    fill(x, y, w, 1, c);
-    fill(x, y + h - 1, w, 1, c);
-    fill(x, y, 1, h, c);
-    fill(x + w - 1, y, 1, h, c);
+    fill(x, y, w, 1, entry);
+    fill(x, y + h - 1, w, 1, entry);
+    fill(x, y, 1, h, entry);
+    fill(x + w - 1, y, 1, h, entry);
 }
 
-static void text(int x, int y, const char *s, int c)
+// a box: the ground's shades inside and of its edge (or WHITE_EDGE)
+static void panel(int x, int y, int w, int h, int inside, int edge)
 {
-    for (; *s && x <= 248; s++, x += 8) {
-        const u8 *g = default_font_bin + (uint8_t)*s * 8;
-        for (int j = 0; j < 8; j++)
-            for (int i = 0; i < 8; i++)
-                if (g[j] >> i & 1)
-                    fb[(y + j) * 256 + x + i] = col(c);
+    fill(x, y, w, h, low_ground[inside]);
+    frame(x, y, w, h, edge < 0 ? low_white[7] : low_ground[edge]);
+}
+
+// The PS1's message font, scale times as large, with a shadow, into rows of 256; the end's x.
+static int font_draw(uint8_t *to, int rows, int x, int y, const char *s, const uint8_t *shade, int shadow, int scale)
+{
+    for (; *s; s++) {
+        int w, h;
+        const uint8_t *g = msgtop_glyph((uint8_t)*s, &w, &h);
+        for (int pass = 0; g && pass < 2; pass++)
+            for (int j = 0; j < h * scale; j++)
+                for (int i = 0; i < w * scale; i++) {
+                    int v = g[j / scale * w + i / scale], px = x + i + !pass, py = y + j + !pass;
+                    if (v && px >= 0 && px < 256 && py >= 0 && py < rows)
+                        to[py * 256 + px] = pass ? shade[v & 7] : (uint8_t)shadow;
+                }
+        x += (g ? w + 1 : 4) * scale;
     }
+    return x;
+}
+
+static int font_width(const char *s, int len, int scale)
+{
+    int all = 0, w, h;
+    for (int i = 0; i < len && s[i]; i++)
+        all += (msgtop_glyph((uint8_t)s[i], &w, &h) ? w + 1 : 4) * scale;
+    return all;
+}
+
+static int text_width(const char *s) { return font_width(s, 1 << 30, 1); }
+
+static void text(int x, int y, const char *s, const uint8_t *shade)
+{
+    font_draw(fb, 192, x, y, s, shade, low_ground[0], 1);
     dirty = 1;
+}
+
+// lines of up to w dots, broken between words
+#define LINE_H 12
+static void text_lines(int x, int y, int w, int lines, const char *s, const uint8_t *shade)
+{
+    while (*s && lines--) {
+        int len = 0, fits = 0;
+        while (s[len] && s[len] != '\n' && font_width(s, len + 1, 1) <= w) {
+            len++;
+            if (!s[len] || s[len] == ' ' || s[len] == '\n')
+                fits = len;
+        }
+        char line[64];
+        if (fits)
+            len = fits;
+        if (!len)
+            return;
+        snprintf(line, sizeof(line), "%.*s", len, s);
+        text(x, y, line, shade);
+        y += LINE_H;
+        s += len;
+        while (*s == ' ' || *s == '\n')
+            s++;
+    }
+}
+
+// The whole screen anew: the ground, and across the top a dark line with a title (NULL: without) and the way out
+#define HEAD_H 17
+static void screen_ground(const char *title, int back)
+{
+    for (int y = 0; y < 192; y++)
+        for (int x = 0; x < 256; x++) {
+            int v = !title || y >= HEAD_H ? menu_ground(x, y) : y < HEAD_H - 1 ? menu_ground_dark(x, y) : MENU_GROUND + 31;
+            fb[y * 256 + x] = low_ground[v - MENU_GROUND];
+        }
+    if (title)
+        text(5, 3, title, low_white);
+    if (back)
+        text(251 - text_width("Back"), 3, "Back", low_dim);
+    dirty = 1;
+}
+
+// The icons' palette has no entry to spare: the nearest colours become one until there are enough
+// for the ground and the white of the text. icons and portrait follow, the pictures as they are read.
+static uint8_t now_colour[256];
+static void free_colours(void)
+{
+    uint8_t near[256], freed[GROUNDS + 7];
+    int far[256], n = 0;
+    for (int i = 0; i < 256; i++)
+        now_colour[i] = (uint8_t)i, far[i] = -1;
+    while (n < (int)sizeof(freed)) {
+        int a = -1;
+        for (int i = 0; i < 256; i++) {
+            if (now_colour[i] != i)
+                continue;
+            if (far[i] < 0) { // its nearest one is not known (any more)
+                far[i] = 1 << 30;
+                for (int k = 0; k < 256; k++) {
+                    int dr = (colours[i] & 31) - (colours[k] & 31), dg = (colours[i] >> 5 & 31) - (colours[k] >> 5 & 31),
+                        db = (colours[i] >> 10 & 31) - (colours[k] >> 10 & 31), d = dr * dr + dg * dg + db * db;
+                    if (k != i && now_colour[k] == k && d < far[i])
+                        far[i] = d, near[i] = (uint8_t)k;
+                }
+            }
+            if (a < 0 || far[i] < far[a])
+                a = i;
+        }
+        int gone = near[a];
+        freed[n++] = (uint8_t)gone;
+        for (int i = 0; i < 256; i++) {
+            if (now_colour[i] == gone)
+                now_colour[i] = (uint8_t)a;
+            if (near[i] == gone)
+                far[i] = -1;
+        }
+    }
+    for (int k = 0; k < GROUNDS; k++) {
+        low_ground[k] = freed[k];
+        colours[freed[k]] = RGB15(7 * (k + 1) / 32, 24 * (k + 1) / 32, 14 * (k + 1) / 32); // until menu_hud knows
+    }
+    for (int k = 1; k < 8; k++) {
+        low_white[k] = freed[GROUNDS + k - 1];
+        colours[low_white[k]] = RGB15(3 + k * 4, 3 + k * 4, 3 + k * 4);
+        low_dim[k] = low_white[(k * 5 + 3) / 7];
+        low_off[k] = low_ground[4 + k];
+    }
 }
 
 // Message control codes kept by tools/rdt2json.py: '\f' a new page (the
-// PS1 waits for a button, code 0xFD), '\v' a yes / no question (0xFB).
+// PS1 waits for a button, code 0xFD), '\v' a question (0xFB), a digit after it: which answers (msgtop.h).
 // '\x01' switches to and back from the colour of names (the PS1's 0xF9 1 /
 // 0xF9 0 around an item's name, 0xF8).
 #define MSG_PAGE '\f'
@@ -103,15 +226,10 @@ static void text(int x, int y, const char *s, int c)
 #define MSG_NAME '\x01'
 static int text_end(char c) { return !c || c == MSG_PAGE || c == MSG_CHOICE; }
 
-// word-wrapped text from (x, y), lines of up to 30 characters, until y_end
-// or the end of the page; returns where it stopped
-static int measuring; // text_wrapped only finds where the page ends
-
-static const char *text_wrapped(int x, int y, int y_end, const char *s, int c)
+// Where a message's page ends: lines of up to 30 characters, broken between words
+static const char *page_end(const char *s, int lines)
 {
-    char line[31];
-    int now = c;
-    while (!text_end(*s) && y + 8 <= y_end) {
+    while (!text_end(*s) && lines--) {
         int len = 0, shown = 0, last_space = -1;
         while (!text_end(s[len]) && s[len] != '\n' && shown < 30) {
             if (s[len] == ' ')
@@ -121,44 +239,29 @@ static const char *text_wrapped(int x, int y, int y_end, const char *s, int c)
         }
         if (!text_end(s[len]) && s[len] != '\n' && last_space > 0)
             len = last_space;
-        for (int i = 0, cx = x; i < len;) {
-            if (s[i] == MSG_NAME) {
-                now = now == c ? C_GREEN : c;
-                i++;
-                continue;
-            }
-            int n = 0;
-            while (i < len && s[i] != MSG_NAME)
-                line[n++] = s[i++];
-            line[n] = 0;
-            if (!measuring)
-                text(cx, y, line, now);
-            cx += 8 * n;
-        }
         s += len;
         while (*s == ' ' || *s == '\n')
             s++;
-        y += 9;
     }
     return s;
 }
 
-// word-wrapped text in the box at the bottom (5 lines of 30 characters)
-static const char *text_box(const char *s, int c, int y_end)
+static int icon_ground(int c)
 {
-    fill(4, 150, 248, 40, C_BLACK);
-    frame(4, 150, 248, 40, C_GREY);
-    return text_wrapped(8, 153, y_end, s, c);
+    int r = colours[c] & 31, g = colours[c] >> 5 & 31, b = colours[c] >> 10 & 31;
+    return b >= 4 && r * 3 <= b && g * 3 <= b;
 }
 
+// an icon (0 is the empty slot) without its dark blue ground
 static void icon(int x, int y, int item)
 {
-    int n = item; // icon 0 is the empty slot
-    if (!icons || n < 1 || n >= num_icons)
+    if (!icons || item < 1 || item >= num_icons)
         return;
-    const uint8_t *p = icons + n * ICON_W * ICON_H;
+    const uint8_t *p = icons + item * ICON_W * ICON_H;
     for (int j = 0; j < ICON_H; j++)
-        memcpy(fb + (y + j) * 256 + x, p + j * ICON_W, ICON_W);
+        for (int i = 0; i < ICON_W; i++, p++)
+            if (!icon_ground(*p))
+                fb[(y + j) * 256 + x + i] = *p;
     dirty = 1;
 }
 
@@ -213,42 +316,54 @@ static InvSlot *slot_at(int i)
     return &inventory[i];
 }
 
-// two rows: of four, of five with the side pack
+// two rows: of four, of five with the side pack; Leon's own item under the last column
+#define SLOT_H 38
+#define SLOTS_Y 22
+#define INFO_Y 108
+#define CMD_Y 154
+#define CMD_H 30
+static int slot_w(void) { return inventory_slots() / 2 > 4 ? 48 : 58; }
+
 static void slot_pos(int i, int *x, int *y)
 {
-    int cols = inventory_slots() / 2;
-    if (i == SEL_SPECIAL) {
-        *x = 146;
-        *y = 4;
-        return;
-    }
-    *x = cols > 4 ? 4 + (i % cols) * 50 : 8 + (i % cols) * 62;
-    *y = 56 + (i / cols) * 40;
+    int cols = inventory_slots() / 2, at = i == SEL_SPECIAL ? cols - 1 : i % cols;
+    *x = cols > 4 ? 4 + at * 50 : 6 + at * 62;
+    *y = i == SEL_SPECIAL ? INFO_Y : SLOTS_Y + (i / cols) * 42;
 }
 
-// A slot's frame and picture; a large weapon's two halves beside each other are one box, drawn with
+// A slot's box and picture; a large weapon's two halves beside each other are one box, drawn with
 // the left one, its picture in the middle.
-static void slot_box(int i, int x, int y, int h, int next_x, int next_y, int c)
+enum { SLOT_PLAIN, SLOT_AT, SLOT_CHOSEN, SLOT_PICKED }; // the cursor there; its commands open; the first of a pair
+static void slot_box(int i, int x, int y, int w, int h, int next_x, int next_y, int state)
 {
+    static const int8_t inside[] = { 3, 9, 9, 16 }, edge[] = { 13, WHITE_EDGE, 31, 31 };
     const InvSlot *s = slot_at(i);
-    int half = i == SEL_SPECIAL ? 0 : inventory_half(i), w = 48, count = s->count;
-    int top = h < 36 ? 1 : 3;
-    if (half == 1 && next_y == y) {
-        w = next_x + 48 - x;
-        fill(x, y, w, h, C_BLACK);
-        icon(x + (w - 2 * ICON_W) / 2, y + top, s->item);
+    int half = i == SEL_SPECIAL ? 0 : inventory_half(i), one = w, count = s->count, top = (h - ICON_H) / 2;
+    if (half == 1 && next_y == y)
+        w = next_x + one - x;
+    panel(x, y, w, h, inside[state], edge[state]);
+    if (w > one) {
+        icon(x + w / 2 - ICON_W, y + top, s->item);
         icon(x + w / 2, y + top, s->item + LARGE_RIGHT);
-    } else {
-        fill(x, y, 48, h, C_BLACK);
-        if (s->item)
-            icon(x + 4, y + top, half == 2 ? s->item + LARGE_RIGHT : s->item);
+    } else if (s->item) {
+        icon(x + (w - ICON_W) / 2, y + top, half == 2 ? s->item + LARGE_RIGHT : s->item);
     }
-    frame(x, y, w, h, c);
+    if (i != SEL_SPECIAL && s->item && inventory_left(i) == inventory_equipped && half != 2) { // in hand
+        fill(x + 1, y + 1, 11, 13, low_ground[22]);
+        text(x + 2, y + 2, "E", low_white);
+    }
     if (half == 2)
         count = inventory[i - 1].count;
-    if (shows_count(s->item) && !(half == 1 && w == 48)) { // over two rows: with the right half
+    if (shows_count(s->item) && !(half == 1 && w == one)) { // over two rows: with the right half
         const char *n = count_text(s->item, count);
-        text(x + w - 2 - 8 * (int)strlen(n), y + h - 9, n, C_WHITE);
+        if (*n == '\xEC') { // not in the message font
+            for (int j = 0; j < 8; j++)
+                for (int k = 0; k < 16; k++)
+                    if (default_font_bin[0xEC * 8 + j] >> (k / 2) & 1)
+                        fb[(y + h - 11 + j) * 256 + x + w - 19 + k] = low_white[7];
+        } else {
+            text(x + w - 2 - text_width(n), y + h - 13, n, low_white);
+        }
     }
 }
 
@@ -271,18 +386,32 @@ static void draw_slot(int i)
     slot_pos(i, &x, &y);
     if (i + 1 < inventory_slots())
         slot_pos(i + 1, &nx, &ny);
-    slot_box(i, x, y, 36, nx, ny, focus && row == 0 && inventory_left(sel) == own ? C_YELLOW : own == combine_from ? C_RED
-                                  : own == inventory_equipped ? C_GREEN : C_DARK);
+    slot_box(i, x, y, slot_w(), SLOT_H, nx, ny, own == combine_from ? SLOT_PICKED
+             : !focus || inventory_left(sel) != own ? SLOT_PLAIN : row == 0 ? SLOT_AT : SLOT_CHOSEN);
 }
 
+// large enough for the thumb; those that only buzz for this thing are dark
 static void draw_commands(void)
 {
+    int item = slot_at(sel)->item;
     for (int k = 0; k < NUM_CMDS; k++) {
-        int x = 6 + k * 62, c = focus && row == 1 && cmd_sel == k ? C_YELLOW : C_GREY;
-        fill(x, 134, 58, 12, C_BLACK);
-        frame(x, 134, 58, 12, c);
-        text(x + (58 - 8 * (int)strlen(cmd_names[k])) / 2, 136, cmd_names[k], c == C_YELLOW ? C_YELLOW : C_LIGHT);
+        int x = 6 + k * 62, at = focus && row == 1 && cmd_sel == k;
+        int off = !item || (k == CMD_EQUIP && !is_weapon(item)) || (k == CMD_USE && item < 0x1E);
+        panel(x, CMD_Y, 58, CMD_H, at ? 14 : 5, at ? WHITE_EDGE : off ? 10 : 20);
+        text(x + (58 - text_width(cmd_names[k])) / 2, CMD_Y + 10, cmd_names[k], off ? low_off : low_white);
     }
+}
+
+// the thing's name, or what became of a command
+static void draw_info(void)
+{
+    int x, y, w = 244;
+    if (special_item()) {
+        slot_pos(SEL_SPECIAL, &x, &y);
+        w = x - 4 - 6;
+    }
+    panel(6, INFO_Y, w, SLOT_H, 2, 13);
+    text_lines(12, INFO_Y + (font_width(info, 1 << 30, 1) > w - 12 ? 7 : 13), w - 12, 2, info, low_white);
 }
 
 static int last_hp = -9999;
@@ -308,86 +437,9 @@ static int ecg_wave(int t)
     return 0;
 }
 
-#define ECG_X 54
-#define ECG_W 88                // Leon's own item's box beside it
-#define ECG_BASE 40
+#define ECG_W 88
 
 int game_player_poisoned(void); // main.c
-
-static void draw_condition(int hp)
-{
-    int c = hp < 21 ? C_RED : hp < 101 ? C_YELLOW : C_GREEN;
-    int dim = hp < 21 ? C_DIM_RED : hp < 101 ? C_DIM_YELLOW : C_DIM_GREEN;
-    const char *s = hp < 21 ? "DANGER " : hp < 101 ? "CAUTION" : "FINE   ";
-    if (game_player_poisoned()) // 0x80064a28: Poison comes before the rest
-        s = "POISON ";
-    fill(52, 2, 92, 52, C_BLACK);
-    text(54, 5, "CONDITION", C_GREY);
-    text(54, 17, s, c);
-    // a monitor sweep: the trace is written left to right at the cursor,
-    // bright just behind it, dim further back, a gap just ahead of it
-    int period = hp < 21 ? 40 : hp < 101 ? 48 : 60;
-    int cursor = ecg_phase % ECG_W;
-    int prev_y = -1;
-    for (int i = 0; i < ECG_W; i++) {
-        int ahead = (i - cursor + ECG_W) % ECG_W;
-        if (ahead > 0 && ahead < 10) {
-            prev_y = -1;
-            continue;
-        }
-        int y = ECG_BASE - ecg_wave(i % period);
-        int behind = (cursor - i + ECG_W) % ECG_W;
-        int cc = behind < 50 ? c : dim;
-        int y0 = prev_y < 0 ? y : prev_y;
-        for (int k = y0 < y ? y0 : y; k <= (y0 > y ? y0 : y); k++)
-            fb[k * 256 + ECG_X + i] = col(cc);
-        prev_y = y;
-    }
-    dirty = 1;
-}
-
-static void draw_portrait(void)
-{
-    frame(2, 2, portrait_w + 4, portrait_h + 4, C_GREY);
-    if (!portrait)
-        return;
-    int who = game_player_type(), n = who == PLAYER_ADA ? 1 : who == PLAYER_HUNK ? 2 : who == PLAYER_TOFU ? 3 : 0;
-    const uint8_t *from = portrait + n * portrait_w * portrait_h;
-    for (int j = 0; j < portrait_h; j++)
-        memcpy(fb + (4 + j) * 256 + 4, from + j * portrait_w, portrait_w);
-}
-
-// a large weapon's two halves in the width of one: 48 x 18
-static void icon_small(int x, int y, int item)
-{
-    if (!icons || item + LARGE_RIGHT >= num_icons)
-        return;
-    for (int j = 0; j < 18; j++)
-        for (int i = 0; i < 48; i++) {
-            int u = i * 5 / 3, v = j * 5 / 3;
-            fb[(y + j) * 256 + x + i] = icons[(item + (u >= ICON_W ? LARGE_RIGHT : 0)) * ICON_W * ICON_H +
-                                              v * ICON_W + u % ICON_W];
-        }
-}
-
-static void draw_weapon(void)
-{
-    fill(200, 2, 52, 50, C_BLACK);
-    frame(200, 2, 52, 40, C_GREY);
-    if (inventory_equipped >= 0 && inventory[inventory_equipped].item) {
-        int item = inventory[inventory_equipped].item;
-        if (item_large(item))
-            icon_small(202, 12, item);
-        else
-            icon(206, 7, item);
-        if (item != 0x01) {
-            const char *n = count_text(item, inventory[inventory_equipped].count);
-            text(250 - 8 * (int)strlen(n), 44, n, C_GREEN);
-        }
-    } else {
-        text(206, 18, "NONE", C_GREY);
-    }
-}
 
 // the PS1's item picture (ITPS.ITP), over the slots
 static void draw_picture(void)
@@ -403,10 +455,11 @@ static void draw_picture(void)
         if (!ok)
             return;
         picture_loaded = picture;
+        for (long k = 0; k < size; k++)
+            picture_buf[k] = now_colour[picture_buf[k]];
     }
-    int x = (256 - picture_w) / 2, y = 58;
-    fill(x - 4, y - 4, picture_w + 8, picture_h + 8, C_BLACK);
-    frame(x - 2, y - 2, picture_w + 4, picture_h + 4, C_GREY);
+    int x = (256 - picture_w) / 2, y = SLOTS_Y + (2 * SLOT_H + 4 - picture_h) / 2;
+    panel(x - 3, y - 3, picture_w + 6, picture_h + 6, 0, 26);
     const uint8_t *p = picture_buf;
     for (int j = 0; j < picture_h; j++)
         memcpy(fb + (y + j) * 256 + x, p + j * picture_w, picture_w);
@@ -414,27 +467,23 @@ static void draw_picture(void)
 
 static void draw_message(void);
 
-static void redraw(int hp)
+static void redraw(void)
 {
-    memset(fb, col(C_BLACK), sizeof(fb));
-    draw_portrait();
-    draw_condition(hp);
-    draw_weapon();
-    for (int i = 0; i < inventory_slots(); i++)
-        draw_slot(i);
+    screen_ground("Items", focus && !message);
+    if (!picture_buf || !picture)
+        for (int i = 0; i < inventory_slots(); i++)
+            draw_slot(i);
+    draw_picture();
+    if (message) { // it lies along the bottom
+        panel(0, INFO_Y, 256, 192 - INFO_Y, 1, 13);
+        draw_message();
+        return;
+    }
+    msgtop_hide();
+    draw_info();
     if (special_item())
         draw_slot(SEL_SPECIAL);
     draw_commands();
-    draw_picture();
-    if (message) {
-        fill(4, 150, 248, 40, C_BLACK);
-        frame(4, 150, 248, 40, C_GREY);
-        draw_message();
-    } else {
-        msgtop_hide();
-        text_box(info, C_LIGHT, 188);
-    }
-    dirty = 1;
 }
 
 static void show_screen(void)
@@ -454,7 +503,7 @@ static void flush(void)
     dirty = 0;
     game_lower_menu(1);
     if (data)
-        memcpy(BG_PALETTE, data + 20, 512);
+        memcpy(BG_PALETTE, colours, 512);
     DC_FlushRange(fb, sizeof(fb));
     dmaCopy(fb, BG_GFX, sizeof(fb));
 }
@@ -477,14 +526,19 @@ void menu_init(void)
     if (data && *(uint32_t *)data == ITEMS_MAGIC) {
         num_icons = *(uint16_t *)(data + 4);
         num_names = *(uint16_t *)(data + 6);
-        ui = data + 8;
+        colours = (uint16_t *)(data + 20);
         icons = data + 20 + 512;
         const uint16_t *p = (const uint16_t *)(icons + num_icons * ICON_W * ICON_H);
         portrait_w = p[0];
         portrait_h = p[1];
-        portrait = (const uint8_t *)(p + 2);
+        portrait = (uint8_t *)(p + 2);
         name_offs = (const uint16_t *)(portrait + 4 * portrait_w * portrait_h); // Leon's, Ada's, Hunk's, To-fu's
         names = (const char *)(name_offs + num_names);
+        free_colours();
+        for (int k = 0; k < num_icons * ICON_W * ICON_H; k++)
+            icons[k] = now_colour[icons[k]];
+        for (int k = 0; k < 4 * portrait_w * portrait_h; k++)
+            portrait[k] = now_colour[portrait[k]];
     }
     FILE *pf = fopen("nitro:/menu/pictures.bin", "rb");
     uint8_t head[12];
@@ -514,11 +568,21 @@ void menu_debug(int on)
 
 int menu_debug_on(void) { return debug_mode; }
 
+void menu_message_lever(int x, int y)
+{
+    lever_x = x, lever_y = y;
+    lever_from = -1;
+    msgtop_lever(x, y);
+    if (message && x >= 0) // comes after the message was drawn
+        draw_message();
+}
+
 void menu_message(const char *t)
 {
     message = t;
     msg_page = t;
     msg_answer = 0;
+    menu_message_lever(-1, 0);
     last_hp = -9999; // redraw
     if (t)
         draw_message();
@@ -526,33 +590,25 @@ void menu_message(const char *t)
 
 // The page of the message: the rest of a page that does not fit (4 lines)
 // comes as the next one. A question shows YES / NO under its last page.
-static const char *page_end(const char *s, int y_end)
-{
-    measuring = 1;
-    const char *end = text_wrapped(8, 153, y_end, s, C_WHITE);
-    measuring = 0;
-    return end;
-}
-
 static void draw_message(void)
 {
-    const char *end = page_end(msg_page, 188);
-    msg_choice = 0;
+    const char *end = page_end(msg_page, 4);
+    msg_kind = -1;
     msg_rest = NULL;
     if (*end == MSG_PAGE)
         msg_rest = end + 1;
     else if (*end && *end != MSG_CHOICE)
         msg_rest = end; // did not fit
     else if (*end == MSG_CHOICE) {
-        end = page_end(msg_page, 179); // three lines and the answers
+        end = page_end(msg_page, 3); // three lines and the answers
         if (*end != MSG_CHOICE) { // three lines now, the rest with the answers next
             msg_rest = end;
             return;
         }
-        msg_choice = 1;
+        msg_kind = end[1] >= '1' && end[1] <= '6' ? end[1] - '0' : MSG_YES_NO;
     }
     // The page is sprites over the game's screen, as the PS1 shows it (msgtop.c).
-    msgtop_show(msg_page, end, msg_choice, msg_answer);
+    msgtop_show(msg_page, end, msg_kind, msg_answer);
     if (msg_rest)
         while (*msg_rest == ' ' || *msg_rest == '\n')
             msg_rest++;
@@ -561,27 +617,43 @@ static void draw_message(void)
 int menu_message_open(void) { return message != NULL; }
 
 // ---------------------------------------------------------------- choices
-#define CHOICE_Y 56                    // first line
-#define CHOICE_H 11                    // line height
+#define CHOICE_Y 58                    // first line
+#define CHOICE_H 13                    // line height
+#define CHOICE_ROWS 10
+static int choice_top;                 // the first line shown
+
+static void scroll_bar(int x, int y, int h, int top, int rows, int count)
+{
+    if (count <= rows)
+        return;
+    fill(x, y, 2, h, low_ground[8]);
+    fill(x, y + h * top / count, 2, h * rows / count, low_ground[31]);
+}
 
 static void draw_choice(const char *title, const char *const *lines, int count, int sel)
 {
-    memset(fb, col(C_BLACK), sizeof(fb));
-    frame(4, 4, 248, 46, C_GREY);
-    text_wrapped(8, 8, 48, title, C_WHITE);
-    for (int i = 0; i < count; i++) {
-        int y = CHOICE_Y + i * CHOICE_H;
+    if (sel < choice_top)
+        choice_top = sel;
+    if (sel >= choice_top + CHOICE_ROWS)
+        choice_top = sel - CHOICE_ROWS + 1;
+    screen_ground(NULL, 0);
+    panel(4, 4, 248, 46, 1, 31);
+    text_lines(12, 10, 232, 3, title, low_white);
+    panel(4, CHOICE_Y - 5, 248, CHOICE_ROWS * CHOICE_H + 6, 2, 13);
+    for (int i = choice_top; i < count && i < choice_top + CHOICE_ROWS; i++) {
+        int y = CHOICE_Y + (i - choice_top) * CHOICE_H;
         if (i == sel)
-            frame(4, y - 2, 248, CHOICE_H, C_YELLOW);
-        text(8, y, lines[i], i == sel ? C_WHITE : C_LIGHT);
+            fill(6, y - 1, 240, CHOICE_H, low_ground[14]);
+        text(12, y, lines[i], i == sel ? low_white : low_dim);
     }
-    dirty = 1;
+    scroll_bar(248, CHOICE_Y - 2, CHOICE_ROWS * CHOICE_H, choice_top, CHOICE_ROWS, count);
 }
 
 int menu_choose(const char *title, const char *const *lines, int count, int start, int can_cancel,
                 void (*frame_fn)(void))
 {
     int sel = start < 0 || start >= count ? 0 : start, answer = -2;
+    choice_top = 0;
     draw_choice(title, lines, count, sel);
     while (answer == -2) {
         scanKeys();
@@ -594,8 +666,8 @@ int menu_choose(const char *title, const char *const *lines, int count, int star
         if (down & KEY_TOUCH) {
             touchPosition t;
             touchRead(&t);
-            int i = (t.py - CHOICE_Y + 2) / CHOICE_H;
-            if (t.py >= CHOICE_Y - 2 && i >= 0 && i < count) {
+            int r = (t.py - CHOICE_Y + 2) / CHOICE_H, i = choice_top + r;
+            if (t.py >= CHOICE_Y - 2 && r < CHOICE_ROWS && i < count) {
                 sel = i;
                 answer = i;
             }
@@ -623,19 +695,19 @@ int menu_choose(const char *title, const char *const *lines, int count, int star
 // item (red), A on another slot swaps the two (inventory_exchange: ammunition fills up, the
 // slots close up); B drops the pick or closes.
 #define BOX_INV_X 4
-#define BOX_INV_Y 16
-#define BOX_LIST_X 112
-#define BOX_LIST_Y 18
-#define BOX_ROW_H 12
-#define BOX_ROWS 13
+#define BOX_INV_Y 21
+#define BOX_LIST_X 114
+#define BOX_LIST_Y 24
+#define BOX_ROW_H 13
+#define BOX_ROWS 11
 
 // five rows are lower, to end above the item's name
-static int box_inv_h(void) { return inventory_slots() > INV_PLAIN ? 32 : 36; }
+static int box_inv_h(void) { return inventory_slots() > INV_PLAIN ? 31 : 36; }
 
 static void box_inv_pos(int i, int *x, int *y)
 {
     *x = BOX_INV_X + (i % 2) * 52;
-    *y = BOX_INV_Y + (i / 2) * (box_inv_h() + (inventory_slots() > INV_PLAIN ? 1 : 4));
+    *y = BOX_INV_Y + (i / 2) * (box_inv_h() + (inventory_slots() > INV_PLAIN ? 0 : 3));
 }
 
 static const char *box_note;             // instead of the item's name
@@ -643,8 +715,7 @@ static const char *box_note;             // instead of the item's name
 static void draw_item_box(const InvSlot *box, int box_slots, int side, int inv_sel, int box_sel, int top,
                           int pick_side, int pick)
 {
-    memset(fb, col(C_BLACK), sizeof(fb));
-    text(4, 4, "ITEM BOX", C_WHITE);
+    screen_ground("Item Box", 1);
     for (int i = 0; i < inventory_slots(); i++) {
         int x, y, nx = 0, ny = -1, own = inventory_left(i);
         if (joined(i, box_inv_pos))
@@ -652,39 +723,36 @@ static void draw_item_box(const InvSlot *box, int box_slots, int side, int inv_s
         box_inv_pos(i, &x, &y);
         if (i + 1 < inventory_slots())
             box_inv_pos(i + 1, &nx, &ny);
-        slot_box(i, x, y, box_inv_h(), nx, ny,
-                 side == 0 && inventory_left(inv_sel) == own ? C_YELLOW : pick_side == 0 && pick == own ? C_RED
-                 : own == inventory_equipped ? C_GREEN : C_DARK);
+        slot_box(i, x, y, 48, box_inv_h(), nx, ny, pick_side == 0 && pick == own ? SLOT_PICKED
+                 : side == 0 && inventory_left(inv_sel) == own ? SLOT_AT : SLOT_PLAIN);
     }
-    frame(BOX_LIST_X - 4, BOX_LIST_Y - 4, 252 - BOX_LIST_X + 8, BOX_ROWS * BOX_ROW_H + 6, C_GREY);
+    const int right = 246;
+    panel(BOX_LIST_X - 6, BOX_LIST_Y - 3, 256 - BOX_LIST_X + 2, BOX_ROWS * BOX_ROW_H + 5, 2, 13);
     for (int r = 0; r < BOX_ROWS && top + r < box_slots; r++) {
-        int i = top + r, y = BOX_LIST_Y + r * BOX_ROW_H;
-        int c = side == 1 && box_sel == i ? C_YELLOW : pick_side == 1 && pick == i ? C_RED : -1;
-        if (c >= 0)
-            frame(BOX_LIST_X - 2, y - 2, 252 - BOX_LIST_X + 4, BOX_ROW_H, c);
-        char line[24];
-        if (box[i].item) {
-            char name[14];
-            snprintf(name, sizeof(name), "%s", item_name(box[i].item));
-            if (shows_count(box[i].item))
-                snprintf(line, sizeof(line), "%-13s%3s", name, count_text(box[i].item, box[i].count));
-            else
-                snprintf(line, sizeof(line), "%s", name);
-        } else {
-            snprintf(line, sizeof(line), "-");
+        int i = top + r, y = BOX_LIST_Y + r * BOX_ROW_H, picked = pick_side == 1 && pick == i;
+        if (picked || (side == 1 && box_sel == i))
+            fill(BOX_LIST_X - 4, y - 1, right - BOX_LIST_X + 6, BOX_ROW_H, low_ground[picked ? 22 : 13]);
+        if (!box[i].item) {
+            text(BOX_LIST_X, y, "-", low_off);
+            continue;
         }
-        text(BOX_LIST_X, y, line, box[i].item ? C_WHITE : C_DARK);
+        const char *n = shows_count(box[i].item) ? count_text(box[i].item, box[i].count) : "";
+        if (*n == '\xEC')
+            n = "--";
+        int len = 0, room = right - BOX_LIST_X - (*n ? text_width(n) + 4 : 0);
+        char name[32];
+        snprintf(name, sizeof(name), "%s", item_name(box[i].item));
+        while (name[len] && font_width(name, len + 1, 1) <= room)
+            len++;
+        name[len] = 0;
+        text(BOX_LIST_X, y, name, low_white);
+        text(right - text_width(n), y, n, low_white);
     }
-    // scroll marks
-    if (top > 0)
-        text(244, 4, "^", C_LIGHT);
-    if (top + BOX_ROWS < box_slots)
-        text(244, BOX_LIST_Y + BOX_ROWS * BOX_ROW_H, "v", C_LIGHT);
+    scroll_bar(right + 4, BOX_LIST_Y, BOX_ROWS * BOX_ROW_H, top, BOX_ROWS, box_slots);
     // the full name of the slot under the cursor
     const InvSlot *cur = side == 0 ? &inventory[inv_sel] : &box[box_sel];
     if (box_note || cur->item)
-        text(4, 182, box_note ? box_note : item_name(cur->item), C_LIGHT);
-    dirty = 1;
+        text(6, 179, box_note ? box_note : item_name(cur->item), low_white);
 }
 
 void menu_item_box(InvSlot *box, int box_slots, void (*frame_fn)(void))
@@ -725,6 +793,8 @@ void menu_item_box(InvSlot *box, int box_slots, void (*frame_fn)(void))
         if (down & KEY_TOUCH) {
             touchPosition t;
             touchRead(&t);
+            if (t.py < HEAD_H)
+                down = KEY_B; // "Back"
             for (int i = 0; i < slots; i++) {
                 int x, y;
                 box_inv_pos(i, &x, &y);
@@ -734,8 +804,8 @@ void menu_item_box(InvSlot *box, int box_slots, void (*frame_fn)(void))
                     act = 1;
                 }
             }
-            int r = (t.py - BOX_LIST_Y + 2) / BOX_ROW_H;
-            if (t.px >= BOX_LIST_X - 4 && t.py >= BOX_LIST_Y - 2 && r >= 0 && r < BOX_ROWS && top + r < box_slots) {
+            int r = (t.py - BOX_LIST_Y) / BOX_ROW_H;
+            if (t.px >= BOX_LIST_X - 4 && t.py >= BOX_LIST_Y && r < BOX_ROWS && top + r < box_slots) {
                 side = 1;
                 box_sel = top + r;
                 act = 1;
@@ -816,12 +886,20 @@ void menu_overlay(const uint8_t *pixels, const uint16_t *palette)
 
 void menu_overlay_end(void) { menu_closed(); }
 
+// The strip over the bottom of the map (menu_hud): its colours are entries HUD_PAL.. of the upper
+// palette, taken from the menu's as its pictures need them (the map has the ones below, the
+// subtitles 240 and 255)
+#define HUD_PAL 66
+static uint16_t hud_pal[240 - HUD_PAL] __attribute__((aligned(4))); // whole words: palette memory takes no bytes
+
 void menu_upper(const uint8_t *pixels, const uint16_t *palette)
 {
     if (debug_mode)
         return;
-    if (palette)
+    if (palette) {
         memcpy(BG_PALETTE_SUB, palette, 512);
+        memcpy(BG_PALETTE_SUB + HUD_PAL, hud_pal, sizeof(hud_pal));
+    }
     if (pixels) {
         DC_FlushRange(pixels, 256 * 192);
         dmaCopy(pixels, bgGetGfxPtr(bg), 256 * 192);
@@ -905,6 +983,203 @@ void menu_subtitle(const char *t)
         return;
     DC_FlushRange(sub_fb, sizeof(sub_fb));
     dmaCopy(sub_fb, (uint8_t *)bgGetGfxPtr(bg) + SUB_Y * 256, sizeof(sub_fb));
+}
+
+// ------------------------------------------------------------ the upper screen's look
+// As in Resident Evil: Deadly Silence the whole screen has the colour of the condition: it beats
+// calmly, hard and fast in danger only, and flashes with a hit. The ground is 32 shades (MENU_GROUND) under the
+// map; only their palette changes. Under the map a bar: who is played, the condition with its ECG,
+// the weapon in hand and what is loaded (the PS1 has them on the status screen only). The bar is
+// drawn in the subtitles' buffer: their box covers it while somebody speaks.
+#define HUD_H (192 - MENU_HUD_Y)
+#define HUD_STATE_X 50
+#define HUD_WEAPON_X 146
+#define HUD_COLOURS (MENU_GROUND - HUD_PAL) // of hud_pal for the pictures and the text
+static uint8_t hud_of[256];     // the menu's colour -> the upper palette's entry, 0 none yet
+static int hud_used;            // entries of hud_pal taken
+
+int menu_ground(int x, int y)
+{
+    int dx = x - 128, dy = (y - 84) * 3 / 2, v = 100 - (dx * dx + dy * dy) / 260; // quarters of a shade
+    if (!(x & 15) || !(y & 15))
+        v += 14; // the grid
+    v = v < 24 ? 24 : v;
+    return MENU_GROUND + (v + ((x ^ y) & 1) * 2 + (y & 1)) / 4;
+}
+
+int menu_ground_dark(int x, int y) { return MENU_GROUND + (menu_ground(x, y) - MENU_GROUND) / 4; }
+
+// the condition's colour, once a frame: level 0 fine, 1 caution, 2 danger
+static void ground_palette(int level, int poison, int hp)
+{
+    static const uint8_t tint[4][3] = { { 7, 24, 14 }, { 29, 20, 3 }, { 30, 4, 4 }, { 20, 7, 27 } };
+    static int beat, last = -1, flash;
+    if (last >= 0 && hp < last)
+        flash = 24;
+    last = hp;
+    beat += level == 2 ? 1100 : level ? 400 : 330; // strong in danger only
+    if (flash)
+        flash--;
+    int depth = level == 2 ? 90 : 28;
+    int light = 256 - depth + (depth * sinLerp((int16_t)beat) >> 12);
+    const uint8_t *t = tint[poison ? 3 : level];
+    for (int k = 0; k < 32; k++) {
+        int c[3];
+        for (int i = 0; i < 3; i++) {
+            c[i] = t[i] * light * (k + 1) >> 13;
+            c[i] += ((i ? 8 : 31) * (k + 8) / 40 - c[i]) * flash / 24;
+            c[i] = c[i] < 0 ? 0 : c[i] > 31 ? 31 : c[i];
+        }
+        hud_pal[HUD_COLOURS + k] = RGB15(c[0], c[1], c[2]);
+    }
+    memcpy(BG_PALETTE_SUB + MENU_GROUND, hud_pal + HUD_COLOURS, 64);
+}
+
+static int hud_rgb(uint16_t v)
+{
+    int best = 0, best_d = 1 << 30;
+    for (int i = 0; i < hud_used && best_d; i++) {
+        int r = (hud_pal[i] & 31) - (v & 31), g = (hud_pal[i] >> 5 & 31) - (v >> 5 & 31),
+            b = (hud_pal[i] >> 10 & 31) - (v >> 10 & 31), d = r * r + g * g + b * b;
+        if (d < best_d) {
+            best_d = d;
+            best = i;
+        }
+    }
+    if (best_d && hud_used < HUD_COLOURS) {
+        best = hud_used++;
+        hud_pal[best] = v;
+    }
+    return HUD_PAL + best;
+}
+
+static int hud_col(int c)
+{
+    if (!hud_of[c])
+        hud_of[c] = (uint8_t)hud_rgb(colours[c] & 0x7FFF);
+    return hud_of[c];
+}
+
+static uint8_t *hud_at(int x, int y) { return sub_fb + (MENU_HUD_Y - SUB_Y + y) * 256 + x; }
+
+static void hud_text(int x, int y, const char *s, uint16_t rgb, int scale)
+{
+    uint8_t shade[8];
+    for (int k = 1; k < 8; k++)
+        shade[k] = (uint8_t)hud_rgb(RGB15((rgb & 31) * k / 7, (rgb >> 5 & 31) * k / 7, (rgb >> 10 & 31) * k / 7));
+    font_draw(hud_at(0, 0), HUD_H, x, y, s, shade, MENU_GROUND, scale);
+}
+
+static int hud_text_w(const char *s, int scale) { return font_width(s, 1 << 30, scale); }
+
+// an icon without its dark blue ground
+static void hud_icon(int x, int y, int item, int wide)
+{
+    for (int j = 0; j < (wide ? 22 : ICON_H); j++)
+        for (int i = 0; i < (wide ? 60 : ICON_W); i++) {
+            int u = wide ? i * 4 / 3 : i, v = wide ? j * 4 / 3 : j; // large: its two halves, as icon_small
+            int c = icons[(item + (u >= ICON_W ? LARGE_RIGHT : 0)) * ICON_W * ICON_H + v * ICON_W + u % ICON_W];
+            if (!icon_ground(c))
+                *hud_at(x + i, y + j) = (uint8_t)hud_col(c);
+        }
+}
+
+static void hud_weapon(int item, int count)
+{
+    if (!item || item >= num_icons) {
+        hud_text(HUD_WEAPON_X + 34, 13, "-----", RGB15(16, 16, 16), 1);
+        return;
+    }
+    int wide = item_large(item) && item + LARGE_RIGHT < num_icons;
+    int knife = item == 0x01, endless = count == ENDLESS || item == 0x12;
+    hud_icon(knife ? HUD_WEAPON_X + 34 : HUD_WEAPON_X + (wide ? 2 : 6), wide ? 9 : 5, item, wide);
+    if (knife)
+        return;
+    const char *n = count_text(item, count);
+    if (endless) { // the libnds font's sign, three times as large
+        for (int j = 0; j < 24; j++)
+            for (int i = 0; i < 24; i++)
+                if (default_font_bin[0xEC * 8 + j / 3] >> (i / 3) & 1)
+                    *hud_at(224 + i, 8 + j) = (uint8_t)hud_rgb(RGB15(31, 31, 31));
+        return;
+    }
+    int scale = hud_text_w(n, 2) <= 252 - HUD_WEAPON_X - (wide ? 62 : 46) ? 2 : 1;
+    hud_text(252 - hud_text_w(n, scale), scale == 2 ? 6 : 13, n, count ? RGB15(31, 31, 31) : RGB15(31, 8, 6), scale);
+}
+
+void menu_hud(const uint8_t *map, int fresh, int hp)
+{
+    static uint32_t shown;
+    static int phase, picture_of = -1;
+    if (sub_blank || debug_mode || bg < 0 || !colours) {
+        shown = 0;
+        return;
+    }
+    int level = hp < 21 ? 2 : hp < 101 ? 1 : 0, poison = game_player_poisoned() != 0;
+    ground_palette(level, poison, hp);
+    if (sub_shown) {
+        shown = 0;
+        return;
+    }
+    int who = game_player_type(), slot = inventory_equipped;
+    int item = slot >= 0 ? inventory[slot].item : 0, count = item ? inventory[slot].count : 0;
+    static const uint16_t tints[4] = { RGB15(14, 31, 16), RGB15(31, 27, 8), RGB15(31, 10, 8), RGB15(27, 16, 31) };
+    uint16_t colour = tints[poison ? 3 : level];
+    uint32_t key = 1u << 31 | (uint32_t)who << 20 | (uint32_t)level << 18 | (uint32_t)poison << 17 |
+                   (uint32_t)(item & 0xFF) << 8 | (count & 0xFF);
+    int all = fresh || key != shown;
+    static uint8_t trace[2];
+    if (all) {
+        shown = key;
+        if (picture_of != (int)(key & ~0xFFu)) { // other pictures: the colours anew
+            picture_of = (int)(key & ~0xFFu);
+            memset(hud_of, 0, sizeof(hud_of));
+            hud_used = 0;
+        }
+        if (map)
+            memcpy(sub_fb, map + SUB_Y * 256, sizeof(sub_fb));
+        else
+            memset(sub_fb, 0, sizeof(sub_fb));
+        for (int y = 0; y < HUD_H; y++) // the bar, lit from above
+            for (int x = 0; x < 256; x++)
+                *hud_at(x, y) = (uint8_t)(MENU_GROUND + (y == 0 ? 31 : y == 1 ? 14 : y < 12 ? 7 - y / 2 : 1));
+        for (int y = 5; y < HUD_H - 4; y++) // grooves between the three
+            for (int k = 0; k < 2; k++)
+                hud_at(k ? HUD_WEAPON_X - 2 : HUD_STATE_X - 3, y)[0] = MENU_GROUND + 14,
+                hud_at(k ? HUD_WEAPON_X - 1 : HUD_STATE_X - 2, y)[0] = MENU_GROUND;
+        int n = who == PLAYER_ADA ? 1 : who == PLAYER_HUNK ? 2 : who == PLAYER_TOFU ? 3 : 0;
+        int h = portrait_h < HUD_H - 4 ? portrait_h : HUD_H - 4;
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < portrait_w; x++)
+                hud_at(2 + x, 3 + y)[0] = (uint8_t)hud_col(
+                    portrait[(n * portrait_h + (portrait_h - h) / 2 + y) * portrait_w + x]);
+        hud_text(HUD_STATE_X + 2, 3, poison ? "Poison" : level == 2 ? "Danger" : level ? "Caution" : "Fine", colour, 1);
+        hud_weapon(item, count);
+        trace[0] = (uint8_t)hud_rgb(colour);
+        trace[1] = (uint8_t)hud_rgb(RGB15((colour & 31) / 3, (colour >> 5 & 31) / 3, (colour >> 10 & 31) / 3));
+        memcpy(BG_PALETTE_SUB + HUD_PAL, hud_pal, sizeof(hud_pal));
+    }
+    // the ECG as on the status screen (draw_condition); a flat line for the dead
+    int period = level == 2 ? 40 : level ? 48 : 60, cursor = phase % ECG_W, prev = -1;
+    for (int y = 18; y < HUD_H; y++)
+        for (int i = 0; i < ECG_W; i++)
+            hud_at(HUD_STATE_X + 2 + i, y)[0] = MENU_GROUND + ((i & 7) && (y & 7) ? 1 : 4);
+    for (int i = 0; i < ECG_W; i++) {
+        int ahead = (i - cursor + ECG_W) % ECG_W;
+        if (ahead > 0 && ahead < 10) {
+            prev = -1;
+            continue;
+        }
+        int y = 32 - (hp < 0 ? 0 : ecg_wave(i % period)), from = prev < 0 ? y : prev;
+        for (int k = from < y ? from : y; k <= (from > y ? from : y); k++)
+            *hud_at(HUD_STATE_X + 2 + i, k) = trace[(cursor - i + ECG_W) % ECG_W >= 50];
+        prev = y;
+    }
+    phase += level == 2 ? 3 : 2;
+    const uint8_t *rows = all ? sub_fb : hud_at(0, 18);
+    uint32_t size = (uint32_t)(sub_fb + sizeof(sub_fb) - rows);
+    DC_FlushRange(rows, size);
+    dmaCopy(rows, (uint8_t *)bgGetGfxPtr(bg) + 256 * 192 - size, size);
 }
 
 void menu_subtitle_blank(int on)
@@ -1167,7 +1442,7 @@ static int touched_slot(int tx, int ty)
             continue;
         int x, y;
         slot_pos(i, &x, &y);
-        if (tx >= x && tx < x + 48 && ty >= y && ty < y + 36)
+        if (tx >= x && tx < x + slot_w() && ty >= y && ty < y + SLOT_H)
             return i;
     }
     return -1;
@@ -1175,10 +1450,62 @@ static int touched_slot(int tx, int ty)
 
 // A / B / a touch: the next page or the end; left / right: the answer.
 // Returns whether anything changed.
+// The message is over. The answer goes to the flags 11:0x1C-0x1F as a number, 0x1F its
+// lowest bit (the low nibble of the PS1's message state, 0x8002ff18): 0x1F set = no.
+static void message_answered(void)
+{
+    if (msg_kind >= 0)
+        for (int b = 0; b < 4; b++)
+            flag_set(11, 0x1F - b, msg_answer >> b & 1);
+    message = NULL;
+    msgtop_hide();
+    picture = 0;
+}
+
+// The pen on a question with buttons: the answer, or -1. A switch in the picture can be
+// pushed up or down, or tapped on its upper or lower half.
+static int message_pen(uint32_t down)
+{
+    touchPosition t;
+    touchRead(&t);
+    if (down & KEY_TOUCH) {
+        lever_from = lever_x >= 0 && abs(t.px - lever_x) <= 14 && abs(t.py - lever_y) <= 22 ? t.py : -1;
+        return msgtop_touched(t.px, t.py);
+    }
+    if (lever_from < 0)
+        return -1;
+    if (keysHeld() & KEY_TOUCH) {
+        return t.py <= lever_from - 6 ? 0 : t.py >= lever_from + 6 ? 1 : -1;
+    }
+    int from = lever_from;
+    lever_from = -1; // lifted where it was put down
+    return from >= lever_y;
+}
+
 static int message_input(uint32_t down)
 {
     int changed = 0;
-    if (msg_choice && (down & (KEY_LEFT | KEY_RIGHT))) {
+    if (msg_kind > MSG_YES_NO) {
+        int n = msgtop_answers(msg_kind), pen = message_pen(down), old = msg_answer;
+        if (down & KEY_LEFT)
+            msg_answer = (msg_answer + n - 1) % n;
+        else if (down & KEY_RIGHT)
+            msg_answer = (msg_answer + 1) % n;
+        else if (msg_kind == MSG_UP_DOWN && (down & (KEY_UP | KEY_DOWN)))
+            msg_answer = (down & KEY_DOWN) != 0;
+        if (pen >= 0)
+            msg_answer = pen;
+        else if ((down & KEY_B) && msgtop_cancel(msg_kind) >= 0)
+            msg_answer = pen = msgtop_cancel(msg_kind);
+        if (msg_answer != old || pen >= 0)
+            game_menu_sound(SND_CURSOR);
+        if (pen >= 0 || (down & KEY_A)) {
+            message_answered();
+            return 1;
+        }
+        return msg_answer != old;
+    }
+    if (msg_kind == MSG_YES_NO && (down & (KEY_LEFT | KEY_RIGHT))) {
         msg_answer ^= 1;
         game_menu_sound(SND_CURSOR);
         changed = 1;
@@ -1186,7 +1513,7 @@ static int message_input(uint32_t down)
         if (msg_rest && *msg_rest) { // the next page
             msg_page = msg_rest;
         } else {
-            if (msg_choice) { // the answer: flag 11:0x1F set = no (as the PS1's typewriter question)
+            if (msg_kind == MSG_YES_NO) {
                 if (down & KEY_TOUCH) {
                     touchPosition t;
                     touchRead(&t);
@@ -1194,11 +1521,8 @@ static int message_input(uint32_t down)
                 } else if (down & KEY_B) {
                     msg_answer = 1;
                 }
-                flag_set(11, 0x1F, msg_answer);
             }
-            message = NULL;
-            msgtop_hide();
-            picture = 0;
+            message_answered();
         }
         changed = 1;
     }
@@ -1231,6 +1555,7 @@ int menu_frame(uint32_t down, int hp)
     if (picture && !message && down) { // a CHECK picture stays until the next input
         picture = 0;
         changed = 1;
+        down = 0; // it does nothing else
     }
     if (message) {
         changed |= message_input(down);
@@ -1247,12 +1572,12 @@ int menu_frame(uint32_t down, int hp)
                 set_info(sel);
                 game_menu_sound(SND_CURSOR);
             }
-        } else if (t.py >= 134 && t.py < 146 && focus) {
+        } else if (t.py >= CMD_Y - 4 && focus) {
             cmd_sel = (t.px - 6) / 62;
             if (cmd_sel >= 0 && cmd_sel < NUM_CMDS)
                 command(cmd_sel);
-        } else if (t.py < 54) {
-            focus = 0; // tap the top to leave the menu
+        } else if (t.py < HEAD_H) {
+            focus = 0; // "Back"
             combine_from = -1;
             game_menu_sound(SND_BACK);
         }
@@ -1271,8 +1596,8 @@ int menu_frame(uint32_t down, int hp)
         if (down & (KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN))
             game_menu_sound(SND_CURSOR);
         if (row == 0) {
-            // the slots in two rows, Leon's own item's box above
-            // them: up and down go round the three
+            // the slots in two rows, Leon's own item's box under
+            // the last column: up and down go round the three
             int special = special_item() != 0, slots = inventory_slots(), cols = slots / 2;
             int other = sel < cols ? sel + cols : sel - cols;
             if (sel == SEL_SPECIAL ? !special : sel >= slots)
@@ -1282,9 +1607,9 @@ int menu_frame(uint32_t down, int hp)
             if (sel != SEL_SPECIAL && (down & KEY_RIGHT)) // a large weapon is one step
                 sel = (sel + (inventory_half(sel) == 1 ? 2 : 1)) % slots;
             if (down & KEY_UP)
-                sel = sel == SEL_SPECIAL ? cols + 2 : sel < cols && special ? SEL_SPECIAL : other;
+                sel = sel == SEL_SPECIAL ? slots - 1 : sel < cols && special ? SEL_SPECIAL : other;
             else if (down & KEY_DOWN)
-                sel = sel == SEL_SPECIAL ? 2 : sel >= cols && special ? SEL_SPECIAL : other;
+                sel = sel == SEL_SPECIAL ? cols - 1 : sel >= cols && special ? SEL_SPECIAL : other;
             if ((down & KEY_A) && combine_from >= 0) {
                 combine_with(sel);
                 keep_info = 1;
@@ -1320,12 +1645,14 @@ int menu_frame(uint32_t down, int hp)
     if (inv != last_inv)
         changed = 1, last_inv = inv;
     if (changed || hp != last_hp) {
-        redraw(hp);
+        redraw();
         last_hp = hp;
-    } else {
-        draw_condition(hp);
     }
-    ecg_phase += hp < 21 ? 3 : 2;
+    if (hud_pal[HUD_COLOURS + GROUNDS - 1]) // the ground beats with the upper one
+        for (int k = 0; k < GROUNDS; k++)
+            colours[low_ground[k]] = hud_pal[HUD_COLOURS + k];
     flush();
+    for (int k = 0; k < GROUNDS; k++)
+        BG_PALETTE[low_ground[k]] = colours[low_ground[k]];
     return 1;
 }
