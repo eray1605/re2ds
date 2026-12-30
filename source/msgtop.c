@@ -26,6 +26,38 @@ static u16 *gfx[SPRITES];
 static uint8_t buf[BUF_H][BUF_W];     // one colour index a pixel
 static int shown;
 
+// the PS1's answers (count, words: 0x80096394, 0x8009a374)
+#define MAX_ANSWERS 6
+static const struct { int8_t n, cancel; const char *words[MAX_ANSWERS]; } answers[] = {
+    { 2, 1, { "YES", "NO" } },
+    { 3, 2, { "Left", "Right", "No" } },            // the shelf of 112
+    { 6, -1, { "1", "2", "3", "4", "5", "6" } },    // the safe of 20B
+    { 2, -1, { "Up", "Down" } },                    // the switches of 213
+    { 3, 2, { "Left", "Right", "Cancel" } },        // the clothes of 208
+    { 3, 1, { "Yes", "No", "Original" } },
+    { 2, -1, { "Machine Gun", "Side Pack" } },      // the locker of 214
+};
+#define KINDS ((int)(sizeof(answers) / sizeof(answers[0])))
+static struct { int16_t x, y, w, h; } button[MAX_ANSWERS]; // in buf
+static int buttons;
+static int lever_x = -1, lever_y;
+#define LEVER_W 18
+#define LEVER_H 26
+#define TOP (192 - BUF_H)        // buf's place on the screen
+
+int msgtop_answers(int kind) { return kind >= 0 && kind < KINDS ? answers[kind].n : 0; }
+int msgtop_cancel(int kind) { return kind >= 0 && kind < KINDS ? answers[kind].cancel : -1; }
+void msgtop_lever(int x, int y) { lever_x = x, lever_y = y; }
+
+int msgtop_touched(int x, int y)
+{
+    for (int k = 0; k < buttons; k++)
+        if (x >= button[k].x && x < button[k].x + button[k].w && y - TOP >= button[k].y &&
+            y - TOP < button[k].y + button[k].h)
+            return k;
+    return -1;
+}
+
 void msgtop_init(void)
 {
     font = asset_load("nitro:/menu/font.bin", NULL);
@@ -54,6 +86,15 @@ void msgtop_init(void)
         SPRITE_PALETTE[PALETTE * 16 + HIGHLIGHT + k] = RGB15(v / 3, v, v / 3);
     }
     SPRITE_PALETTE[PALETTE * 16 + SHADOW] = RGB15(0, 0, 0);
+}
+
+const uint8_t *msgtop_glyph(int c, int *w, int *h)
+{
+    if (!font || c <= 0 || c >= 128 || !glyph_at[c])
+        return NULL;
+    *w = glyph_w[c];
+    *h = font_h;
+    return glyph_at[c];
 }
 
 static int char_width(int c)
@@ -124,10 +165,47 @@ static int line_width(const char *s, const char *e)
 
 #define MAX_LINES 8
 
-void msgtop_show(const char *s, const char *end, int choice, int answer)
+static void box(int x, int y, int w, int h, int c, int fill)
+{
+    for (int j = y; j < y + h; j++)
+        for (int i = x; i < x + w; i++) {
+            int edge = j < y + 2 || j >= y + h - 2 || i < x + 2 || i >= x + w - 2;
+            if (i >= 0 && i < BUF_W && j >= 0 && j < BUF_H && (edge || fill))
+                buf[j][i] = edge ? c : SHADOW;
+        }
+}
+
+// where the buttons of a kind go: along the bottom, or beside the switch
+static void place_buttons(int kind)
+{
+    int n = answers[kind].n, h = kind == MSG_DIGITS ? 38 : 26, w[MAX_ANSWERS], all = 0;
+    int gap = n > 3 ? 4 : 8;
+    for (int k = 0; k < n; k++) {
+        int t = 0;
+        for (const char *c = answers[kind].words[k]; *c; c++)
+            t += char_width((unsigned char)*c) ? char_width((unsigned char)*c) : 4;
+        w[k] = n > 3 ? 38 : t + 16 < 56 ? 56 : t + 16;
+        all += w[k] + (k ? gap : 0);
+    }
+    int x = (BUF_W - all) / 2;
+    for (int k = 0; k < n; k++) {
+        button[k].x = x, button[k].y = BUF_H - h, button[k].w = w[k], button[k].h = h;
+        x += w[k] + gap;
+    }
+    if (lever_x >= 0 && n == 2)
+        for (int k = 0; k < 2; k++)
+            button[k].x = k ? BUF_W - 4 - w[k] : 4, button[k].y = 1;
+    buttons = n;
+}
+
+void msgtop_show(const char *s, const char *end, int kind, int answer)
 {
     if (!font || !s)
         return;
+    int choice = kind == MSG_YES_NO, lever = kind > 0 && lever_x >= 0;
+    buttons = 0;
+    if (kind > 0 && kind < KINDS)
+        place_buttons(kind);
     memset(buf, 0, sizeof(buf));
     // lay out the lines first (new lines and word wrap), then draw each one
     // centred, as the PS1 centres its message lines
@@ -160,10 +238,13 @@ void msgtop_show(const char *s, const char *end, int choice, int answer)
             e++;
         le[n++] = e;
     }
-    int line_h = font_h + LINE_GAP, room = BUF_H / line_h;
+    int foot = buttons && !lever ? button[0].h + 2 : 0; // under the text
+    int line_h = font_h + LINE_GAP, room = (BUF_H - foot) / line_h;
+    while (buttons && n > 1 && !line_width(ls[n - 1], le[n - 1])) // the PS1's empty lines before the answers
+        n--;
     if (n + choice > room)
         n = room - choice;
-    int y = BUF_H - (n + choice) * line_h, hl = 0;
+    int y = BUF_H - foot - (n + choice) * line_h, hl = 0;
     for (int k = 0; k < n; k++, y += line_h) {
         int x = (BUF_W - line_width(ls[k], le[k])) / 2;
         for (const char *p = ls[k]; p < le[k]; p++) {
@@ -180,15 +261,25 @@ void msgtop_show(const char *s, const char *end, int choice, int answer)
     }
     if (choice) {
         int yy = BUF_H - line_h;
-        static const char *const words[2] = { "YES", "NO" };
         for (int k = 0; k < 2; k++) {
             int xx = k ? 168 : 64;
-            for (const char *w = words[k]; *w; w++) {
+            for (const char *w = answers[MSG_YES_NO].words[k]; *w; w++) {
                 put((unsigned char)*w, xx, yy, answer == k);
                 xx += char_width((unsigned char)*w);
             }
         }
     }
+    for (int k = 0; k < buttons; k++) {
+        const char *t = answers[kind].words[k], *e = t + strlen(t);
+        box(button[k].x, button[k].y, button[k].w, button[k].h, answer == k ? HIGHLIGHT + 7 : 4, 1);
+        int xx = button[k].x + (button[k].w - line_width(t, e)) / 2, yy = button[k].y + (button[k].h - font_h) / 2;
+        for (; t < e; t++) {
+            put((unsigned char)*t, xx, yy, answer == k);
+            xx += char_width((unsigned char)*t) ? char_width((unsigned char)*t) : 4;
+        }
+    }
+    if (lever)
+        box(lever_x - LEVER_W / 2, lever_y - TOP - LEVER_H / 2, LEVER_W, LEVER_H, HIGHLIGHT + 7, 0);
     upload();
     for (int k = 0; k < SPRITES; k++)
         oamSet(&oamMain, FIRST_OAM + k, (k % 4) * 64, 192 - BUF_H + (k / 4) * 32, 0, PALETTE, SpriteSize_64x32,

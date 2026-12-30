@@ -481,6 +481,7 @@ static Aot *aot_head(const uint8_t *ins)
     a->type = ins[2];
     a->sat = ins[3];
     a->floor = ins[4];
+    a->super = ins[5];
     a->inside = 0;
     return a;
 }

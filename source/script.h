@@ -72,7 +72,10 @@ typedef struct {
     int16_t x[4], z[4];        // trigger quad
     uint8_t data[18];          // type specific, see below
     uint8_t inside;            // player was inside last tick (auto triggers fire on entry)
+    uint8_t super;             // AOT_ON_*: the quad goes with an object or a body
 } Aot;
+#define AOT_ON_OBJECT 0x80     // + its number: the shelves of 112, the cage of 20D
+#define AOT_ON_BODY 0xC0       // + 0 the player, 1 the partner, 2 + n enemy n: what the dead carry
 // data layout:
 //   door:    int16 next x, y, z, dir (RE2 units); u8 stage (0-based), room,
 //            camera, floor, texture, door type, knock, key id, key type

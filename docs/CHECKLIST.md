@@ -119,6 +119,24 @@ The two screens (30 December 2026), anywhere:
 - [ ] The game below, the map above. START: the item window in place of the game, the map stays; START / B: the room comes back whole, also while the picture shakes (train, lift) and in rooms with a tall picture (200, 303).
 - [ ] An item found: its picture with the question; a message; CHECK; the files (L) and back; SELECT; the item box; the typewriter; LOAD at the title.
 - [ ] Subtitles over the map, the map whole again after them. Y: the next floor.
+- [ ] The upper screen (`menu_hud`): the ground in the colour of the condition, its beat, the flash with a hit; portrait, ECG, weapon and rounds; it follows poison, healing, firing, another weapon, Ada. FINE with the handgun was seen in melonDS, the others on the PC only.
+
+Things on bodies and objects (30 December 2026; until then their areas were looked for at the room's origin):
+
+- [ ] 103: Brad's Special Key; 109, 20C, 507, 602: what lies on the dead can be taken.
+- [ ] 20D, 40A: the shelves with a switch.
+
+Lockers and desks (30 December 2026; until then none could be opened, and what lies in them was seen through the door):
+
+- [x] 115 (the weapon locker, open) and 201 (Small Key): closed, open with the item, the question, closed again. Seen in melonDS with test builds.
+- [x] 113 (Small Key) and 10E (its script opens the drawer: no key asked) the same way: seen in the log of a self-playing build.
+- [ ] 502 and 505: the item in the box is found but not seen, as on the PS1.
+
+Questions with other answers than yes / no (30 December 2026; until then the safe could not be opened and the shelf of 112, the clothes of 208 and the locker of 214 lacked answers). `tests/puzzle_host.c` plays the first two on the PC with pen and pad. `make ROOMTEST=1` starts in front of each of them. Not seen on a DS yet:
+
+- [ ] 20B: the safe, 2-2-3-6 with the pad; a wrong number. (Tapped in melonDS: it opens.)
+- [ ] 213: the power panel. The frame lies on the switch asked about; push, tap, buttons, pad; the needle on 80.
+- [ ] (Each worked once in a self-playing build: the shelf moves, the guns are taken.) 112 (Left / Right / No), 208 (Left / Right / Cancel; Yes / No / Original), 214 (Machine Gun / Side Pack).
 
 Leon A, in the order of the game:
 

@@ -12,8 +12,10 @@ static int messages, cut_changes, pos_sets;
 
 void game_aot_on(int n) { (void)n; }
 int game_busy(void) { return 0; }
+#ifndef OWN_MESSAGES // tests/puzzle_host.c brings the real ones
 void game_show_message(const char *text) { messages++; (void)text; }
 int game_message_open(void) { return 0; }
+#endif
 void game_background_scroll(int n) { (void)n; }
 void game_cut_change(int cam) { cut_changes++; (void)cam; }
 void game_set_player_pos(int32_t x, int32_t y, int32_t z) { pos_sets++; (void)x; (void)y; (void)z; }
