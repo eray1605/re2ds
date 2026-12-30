@@ -31,16 +31,15 @@ Date of writing: 2026-10-20. Repository state: `develop` at the merge of PR #20
    recreate `develop` from `main`.
 7. **The user tests on a real DS flashcart (R4) and in melonDS** and reports in short German
    messages, often with screenshots. They test "later"; they asked for autonomous work.
-8. **Everything on disc 1 for Leon A is playable in principle**: rooms, doors, items, scripts,
-   zombies, dogs, crows, lickers, spiders, Mr. X (first version), weapons, saving, map,
-   documents, movies, music, title screen. Missing: bosses (alligator, G forms, plants,
-   moth, cockroach), grenade launcher, bowgun, rocket launcher, options, ending/ranking,
-   Claire's disc.
+8. **Everything on disc 1 for Leon A and B is ported**: rooms, doors, items, scripts, all
+   enemies and bosses, the partner, weapons, saving, map, options, movies, music, title screen,
+   ending with rank and rewards, 4th Survivor and Tofu. Missing: Claire's disc, reverb;
+   docs/CHECKLIST.md is the list that is kept up to date. Most of it was **not seen in the
+   game yet**.
 9. **Build:** `make DEVKITPRO=/opt/devkitpro DEVKITARM=/opt/devkitpro/devkitARM` in `re2ds/`.
    Host tests (no DS needed) are in `tests/`.
-10. **Open on the user's side:** they have not yet tested the dog / crow / licker / spider /
-    Mr. X animations, the live map, the hall terminal, message pages, Ada's scenes on
-    hardware beyond the screenshots described below.
+10. **Open on the user's side:** testing; docs/CHECKLIST.md section C says room by room what to
+    look at.
 
 ---
 
@@ -136,9 +135,9 @@ many tables are read from fixed addresses of that executable.
 
 | Path | Purpose |
 |---|---|
-| `source/` | the DS engine (C, libnds). ~11,700 lines. |
+| `source/` | the DS engine (C, libnds). ~42,000 lines, 26,000 of them enemy.c. |
 | `tools/` | converters (Python 3, two small C tools `bss2ppm`, `lz77`), `research/` helpers |
-| `tests/` | host tests (compile on the Mac, no DS): `enemy_host`, `cutscene_host`, `script_host`, `door_host` |
+| `tests/` | host tests (compile on the Mac, no DS): `enemy_host`, `cutscene_host`, `script_host`, `save_host`, `player_host`, `roomfx_host`, `door_host` |
 | `docs/` | knowledge about the original engine, written in English |
 | `README.md`, `ROADMAP.md` | user-facing: setup for Windows/WSL/Mac, controls, status, plan |
 | `start.command` | macOS helper: closes melonDS, copies the ROM to the SD sync folder, starts it |
@@ -196,8 +195,9 @@ The project had many sessions; the earlier ones are only summarised. All of it i
   FFmpeg-decoded 256x128 frames, 15 fps opening / 10 fps in-game, 1 kHz TickTask clock).
 - **Menus** (`menu.c`): inventory on the lower screen, equip/use/check/combine, item pictures,
   item box (64 slots), documents ("files", `files2ds.py`), saving with ink ribbons into
-  12 slots (`save.c`, `re2ds.sav` on the SD card), title screen with NEW GAME / LOAD GAME
-  (`title2ds.py`), opening movie after NEW GAME, SELECT at boot skips movies.
+  12 slots (`save.c`, `re2ds.sav` on the SD card), title screen with LOAD GAME / NEW GAME /
+  OPTION (`title2ds.py`), the options menu (`options.c`, `config2ds.py`; also SELECT in play;
+  kept in `re2ds.cfg`), opening movie after NEW GAME, SELECT at boot skips movies.
 - **Windows/WSL setup docs**, Docker fallback for devkitPro (devkitpro.org returned 403 at one
   point), `docs/how-re2ds-works.md` with diagrams for laypeople.
 
@@ -212,13 +212,12 @@ In order of work:
    with PLD animations 3/4/5 and 2, state `ST_HURT`, voice calls.
 4. **Crow** (0x21): perched, takeoff, flying band over Leon, dive, peck while sitting on him,
    shake-off with key presses, hit -> falls and dies.
-5. **Licker** (0x22/0x24): hears noise (3000 any step, 9000 run/shot), turns, crawls, claw
-   (keys 17-24), tongue (keys 1-5), jump attack (80/100 damage, survive with >= 40).
+5. **Licker** (0x22/0x24): hears noise (3000 any step, run/shot everywhere), turns, crawls, backs
+   off, claw (keys 17-24), tongue (keys 1-5), jump attack (80/100 damage, survive with >= 40).
 6. **SMG and flamethrower** (continuous fire): PLW moves 10-19, ammo accounting every 8th call.
 7. **Map** (`map2ds.py`, `MAPS.PIX` + tables from the executable): 20 pages, 137 rooms; first
-   as R-screen, then, on the user's request, **live on the lower screen**; START opens the
-   inventory, Y toggles map/status, touch on the map opens the inventory, touch on the title
-   strip flips pages; visited rooms are saved (save version 4). Leon's marker was removed on
+   as R-screen, then, on the user's request, live on the second screen: **since 2026-12-30 always on the upper one, the game on
+   the lower one**; START opens the inventory, Y flips the map's pages; visited rooms are saved. Leon's marker was removed on
    request (only the current room blinks).
 8. **Spider** (0x25) and small spiders (0x26), **Mr. X** (0x2a) first version.
 9. **Non-zombie fallback**: types without own AI no longer use the zombie *grab* (their models
@@ -251,7 +250,7 @@ In order of work:
   two vsyncs per gameplay frame. The loop accumulates `game_tick_acc += GAME_HZ` per DS frame
   and runs ticks while `game_tick_acc >= DS_HZ`. One PS1 frame = one game tick here, so every
   PS1 constant (speeds per frame, timers in frames) is used 1:1 per tick.
-- Per DS frame: `scanKeys`, L opens the documents, Y toggles the lower screen, `menu_frame`
+- Per DS frame: `scanKeys`, L opens the documents, `menu_frame`
   (inventory / messages; returns "paused"), the live map (`map_live`), `update_menu` (debug),
   `update_player_frame` (input, turning, aiming), then the tick loop:
   `update_player_tick` -> `enemy_tick` -> `update_pose` -> `die_tick` -> `effect_tick` ->
@@ -273,7 +272,8 @@ In order of work:
   PLD 2 = death fall (113 keys), 3 = hurt from front, 4 = hurt from behind, 5 = light hit.
 - HP 200 (PS1 `obj+0x156`); damage function `game_player_damage(d)` = PS1 `FUN_8003cf38`:
   damage below 41 counts x1.5; the first drop below 0 by at most 14 leaves 0 HP once
-  (`saved_once`), otherwise death.
+  (`saved_once`), otherwise death. `game_player_damage_spare(d)` = its second argument 1: never
+  below 0 HP (crawlers, crows while he has HP, vines, G1's swings, G2's attacks, the last form). `game_player_thrown(dead)` ends an enemy's own throw: he gets up, or lies dead. `game_player_flung` / `game_player_struck` play an enemy's throw for him; `game_player_killer` names who killed him with a scene (camera and wait of the death sequence by type).
 - `game_player_hurt(kind)` (0 light, 1 front, 2 back): PLD animation, pushed +-200 for 3 ticks
   (`hurt_tick`). `game_player_killed()`: PLD 2, then `ST_DEAD` starts the death sequence.
 - Weapons: table `weapons[]` (item, range, damage near/mid/far from zombie table `0x8009c470`,
@@ -285,7 +285,7 @@ In order of work:
 - Death sequence (`die_tick`): DIEDEMO.BIN reimplementation (white flash, orbit camera,
   YOU DIED picture, fade) then a new game / load.
 
-### 4.3 Enemies (`enemy.c`, ~3,200 lines)
+### 4.3 Enemies (`enemy.c`)
 
 Common:
 - `MAX_ENEMIES 33`: script slots 0-31 like the PS1 (room 40B uses 24) plus `PARTNER_SLOT 32` (sce_em_set slot 0xff); room animation sets only for slots < `RBJ_SLOTS` 16. `MAX_TYPES 4`
@@ -315,24 +315,29 @@ Per type (details and PS1 addresses in `docs/enemy-zombie.md` and `docs/enemy-ot
 | Type | Name | States here | Notes |
 |---|---|---|---|
 | 0x10-0x1F | zombies | LURK, CHASE, LUNGE, GRAB, LYING, EAT, DOWN, DYING, DEAD | original AI, grabs with Leon's grab animations (set 2) |
-| 0x20 | dog | IDLE, CIRCLE, HUNT, ATTACK, HURT(9), DYING | speed-driven (`obj+0x144`), leap 280/280, bite 30 HP, step sound 8 |
-| 0x21 | crow | PERCH, TAKEOFF, FLY, DIVE(13), ON(14), FALL/DYING | 10 HP, one attacker at a time (`crow_lock`), peck 7 HP |
-| 0x22/0x24 | licker | IDLE, TURN, STALK, CLAW, TONGUE, JUMP, HURT | blind (noise), claw lock, always on the floor (ceiling variants drop) |
+| 0x20 | dog | PS1 numbers: IDLE 0, CIRCLE 1, HUNT 2, ATTACK 3, HOWL 5, BACK 6, KILL 7, STRAY 8, LOST 9, WATCH 11, FEED 12, FENCE 13 / THROUGH 14 / REAR 15 (room 21A), HURT 19, DYING | speed-driven (`obj+0x144`), leap 280/280, bite 30 HP, step sound 8 |
+| 0x21 | crow | all 15 states of the PS1 (`crow_checks` / `crow_acts`) | 10 HP, one attacker at a time (`crow_lock`) calls the flock and holds Leon (`crow_hold`), peck 7 HP, dies by weapon |
+| 0x22/0x24 | licker | IDLE, HEAR, DECIDE, BACK, CRAWL, RUN, PROWL, TURN, CLAW, TONGUE, JUMP, HURT | blind (noise), `licker_decide` by distance and direction, claw lock |
 | 0x25 | spider | IDLE, WANDER, TURN, CHARGE, SPIT, EVADE, HURT | wall/ceiling variants drop when Leon is near |
 | 0x26 | small spider | crawl, nip 2 HP | 1 HP |
-| 0x2a | Mr. X | STAND, WALK, ATTACK | 20000+ HP, three attacks (anim 12/15/3), first version |
+| 0x2a | Mr. X | STAND, WALK, ATTACK, FLINCH, DOWN, RISE, FINISH | 20000+ HP by room; five blows picked by `ty_decide`; his moves count in the file's second set |
 | 0x2d | zombie arms | HIDDEN, WAVE, REACH, HOLD, RETRACT, JOIN, GONE | room 205; hold Leon, no damage; `hide_bones` hides the model's other arm |
 | 0x3a | giant moth | PERCH, TAKEOFF, IDLE, DECIDE, HOVER, APPROACH, SPORE, CLING, FLYOFF | room 613; clings: 3 HP / 4 ticks |
-| 0x3b | larvae | CRAWL, SPIT, DROP, SIT, CIRCLE, SPAWNER | 1 HP; spawners not ported |
-| 0x2e/0x39 | Ivy | WAIT, WALK, SWIPE, SPIT, GRAB, HURT | damage values guessed |
-| 0x2f | vines | SWAY | Ivy's chain objects not built |
+| 0x3b | larvae | CRAWL, SPIT, DROP, SIT, CIRCLE, SPAWNER | 1 HP; variants 2 and 4 only spawn others (`LV_SPAWNER`, `LV_SPAWNER5`) |
+| 0x2e/0x39 | Ivy | WAIT, WALK, TURN, AWAY, SWIPE, SPIT, KILL, PLANTED, GRAB, OPEN | enemy-others.md 11; torn off limbs missing |
+| 0x2f | the room's vines | SWAY, BURN | Ivy's own are `ivy_vines[]` |
 | 0x31 | Birkin G2 | ENTER, WALK, LUNGE, SWIPE, CLOSE, SWEEP, FLINCH, PUPPET | room 509; entrance via member 0x17 |
-| 0x34 | Birkin's last form | WAIT, DROP, WALK, CLAW, CHANGE, FLINCH | room 617; signals 1/2/4/8/0x10 via member 0x17 |
+| 0x34 | Birkin's last form | WAIT, DROP, WALK, CLAW, PATH, CHANGE, FLINCH, SECOND (after the change: `gl_mode`, the PS1's modes 3-17) | room 617; signals 1/2/4/8/0x10 via member 0x17 |
 | 0x29 | cockroaches | IDLE, CRAWL, JUMP, CLING, FALL | room 40B pipe (axis built in) |
 | 0x3e/0x3f | lab machines | ST_PROP | only animate |
-| 0x23 | alligator | WAIT, CRAWL, TURN, END, CYLINDER, FLINCH, AWAY | room 40A chase; gas cylinder ends it (flag 5:0x1e) |
-| 0x40+ | people | stand / plc; the partner follows Leon (flag 1:3) | Ada (0x41) as partner, Ben (0x46), Kendo (0x48) ... |
-| 0x27 0x28 0x2b 0x2c 0x30 0x33 0x36 0x37 | scene actors / plain fights | ACT_STAND (no set flag), ACT_IDLE/WALK/ATTACK/FLINCH | stand-ins, table actor_types |
+| 0x23 | alligator | WAIT, CRAWL, TURN, END, CYLINDER, FLINCH, AWAY | room 40A chase; it bites the gas cylinder and crawls on with it, a shot ends it (flag 5:0x1e); touched: bends bones 6/7 and throws Leon (60, hurt 30) |
+| 0x40+ | people | stand / plc; the partner follows Leon (flag 1:3) | Ada (0x41) as partner, Ben (0x44 / 0x46; his chest bursts in 301), Irons (0x40, dead in 300), Kendo (0x48) ... |
+| 0x30 | Birkin G1 | G1_CHANGE, WALK, SWING, QUICK, CHOP, FINISH, BACK, STUCK, ROAR, REEL, LAST, FLEE | room 303 (Leon B); change via member 0x17 |
+| 0x33 | Birkin, 509 of Leon B | GB_INTRO, STAND, WALK, SPIN, SWING, CHAIN, SEIZE, LEAP, STAGGER, ROAR | change via member 0x17, answers with 0x18 = 1 (the script waits for it) |
+| 0x36 / 0x37 | the last Birkin and his four tentacles | GM_WAIT, ADVANCE, ENTER, BACK, KILL, FLINCH; tentacles by commands | room 704 (Leon B); trigger bit 0 starts the scene, bit 1 = dead; `docs/enemy-others.md` section 21 |
+| 0x27 0x28 | scene actors / plain fights | ACT_STAND (no set flag), ACT_IDLE/WALK/ATTACK/FLINCH | stand-ins, table actor_types |
+| 0x2c | the burning arm of 603 (Leon B) | ACT_STAND | done, enemy-others.md section 16 |
+| 0x2b | second tyrant (702) | SUT_ENTER/WALK/SWING/BOTH/CHARGE/STAB/DRAW/STAND/REACT, his end `sut_scene` | done, enemy-others.md section 16 |
 | others | none left in Leon's rooms | (zombie AI + `strike` as a fallback) | |
 
 **Enemies stay dead:** `sce_em_set` byte 9 is a flag bit (array 6 in stages 1-3, array 7 later);
@@ -354,9 +359,8 @@ Per type (details and PS1 addresses in `docs/enemy-zombie.md` and `docs/enemy-ot
   sce_em_set, plc_* (via `plc.c`), cut_chg/cut_replace, message_on, xa_on, se_on, bgm control,
   bgmtbl_set, movie_on, sca_id_set, pos_set/dir_set, speed_set/add_speed, espr_on/kill,
   work_copy (0x1d: a variable into the next instruction's parameters, 42 rooms) ...
-  Skipped: sce_scr_move (0x6d, the background pan of rooms 200 and 216), see
-  engine-notes.md section 1.
-  Unknown opcodes are skipped (counted in `script_unknown_ops`).
+  sce_scr_move (0x6d) is the background pan of rooms 200 and 216, see engine-notes.md section 1.
+  Unknown opcodes are skipped (counted in `script_unknown_ops`; `make WARN=1` names them).
 - `OP_AOT_ON` (71) now calls `game_aot_on(n)` and yields (the PS1 runs the handler first).
 - `OP_MESSAGE_ON` shows the room message and the thread waits until it is closed.
 - `OP_MOVIE_ON` plays the movie synchronously and clears flag 0:0x16.
@@ -368,19 +372,26 @@ Scripted movement of characters (`plc_dest`, `plc_motion`, `plc_rot`, `plc_neck`
 the character's own sets. Arrival sets the `done` bit in flag array 5 -> scripts wait for it.
 This is why a missing character (e.g. the partner before this session) freezes scenes.
 
-### 4.6 Menu / lower screen (`menu.c`, `menu.h`)
+### 4.6 Menus and the two screens (`menu.c`, `menu.h`)
 
-- Lower screen = 8 bpp bitmap BG (sub engine, `fb[256*192]`), palette from `menu/items.bin`.
+- `lcdMainOnBottom`: the game (main engine) is below, the map (sub engine, 8 bpp bitmap) above,
+  always (`map_live`, `menu_upper`), with the subtitles over its bottom.
+- Menus take the lower screen from the game: `game_lower_menu(1)` (main.c) keeps the picture's
+  palette, turns the 3D layer off and undoes shake and brightness; `game_lower_menu(0)` brings
+  back `bg_ram` (or the panned view). So `bg_ram` must hold what the game shows. `flush` sends the
+  RAM copy `fb[256*192]` with the palette from `menu/items.bin`. While a menu is open
+  `show_camera_view` and `pan_show` do not touch the screen.
 - States: `focus` (inventory open, pauses the game), `message` (text box; paged), `picture`
-  (CHECK picture), `lower_status` (Y: status screen instead of map during play),
-  `status_shown`.
-- `menu_lower_map()` tells main.c when the lower screen belongs to the map; `menu_overlay`
-  draws other pictures there (the map); `menu_overlay_end` gives it back.
+  (CHECK picture, an item found). The status screen shows with `focus` or `picture`; a message
+  alone lies over the game (`msgtop.c`, sprites).
+- `menu_overlay` draws another picture on the lower screen (the options); `menu_overlay_end`
+  gives it back.
 - Text: `text_wrapped` stops at `\f` (page) and `\v` (question); `draw_message` shows a page
   (4 lines; 3 + YES/NO for questions). Left/right selects; A confirms, B = no; the answer is
   written to flag 11:0x1F before the message closes (scripts check it right after).
-- Inventory: 8 slots and Leon's own item (the lighter, flag 3:0xa2) in a box beside the
-  condition; commands EQUIP/USE/CHECK/COMBINE, combining weapon + ammo and herbs. USE heals
+- Inventory: 8 slots, 10 with the side pack (`inventory_slots()`, flag 8:0x3f), and Leon's own item (the lighter, flag 3:0xa2) in a box beside the
+  condition; commands EQUIP/USE/CHECK/COMBINE, combining weapon + ammo and herbs. Large weapons take two
+  slots, gaps close (all in script.c, engine-notes.md 2 "Slots"; `tests/player_host.c`). USE heals
   (herbs, spray) or uses an item at an item AOT (type 6, flag 10:item -> variable 2), see
   engine-notes.md section 1.
 - Item box: `menu_item_box`. Choice lists: `menu_choose` (save slots, files).
@@ -388,7 +399,7 @@ This is why a missing character (e.g. the partner before this session) freezes s
 ### 4.7 Map (`main.c`, section "map", data from `tools/map2ds.py`)
 
 - `map_page(stage0, room)` = PS1 `FUN_80069cbc`; `map_piece(page, room)` = `FUN_80069fb4`.
-- `map_seen[20]` bits = visited pieces, saved in the save (version 4), set by `map_mark_room`
+- `map_seen[20]` bits = visited pieces, saved in the save, set by `map_mark_room`
   every tick.
 - `map_live(redraw)`: loads the page image (64 KB, 4bpp values expanded to 8 bpp), composes
   the title strip and all pieces at 4/5 scale into a 256x192 buffer, blinks the current room
@@ -401,7 +412,9 @@ This is why a missing character (e.g. the partner before this session) freezes s
 ### 4.8 Saving (`save.c`, `save.h`)
 
 - `re2ds.sav` on the SD card (libfat), header "RSV1", version, slot count, slot size.
-  `SAVE_VERSION 4`. Older versions are read as a prefix (new fields stay zero).
+  `SAVE_VERSION 9`. Written as `re2ds.tmp` first and read back, then renamed (`tests/save_host.c`
+  cuts the power at every step). Older versions are read as a prefix (new fields stay zero).
+  Version 10: `rounds` (scenarios B finished). Door locks are the PS1's flags 1f:n as well as `locks`.
 - `SaveSlot`: stage, room, camera, position, HP, inventory, item box, door locks, script
   state (flags + variables), music table, documents (`files`), `map_seen[20]`.
 
@@ -422,7 +435,8 @@ This is why a missing character (e.g. the partner before this session) freezes s
 - `effect.c`: blood sprites (`game_blood`), `roomfx.c`: the room's ESP effects plus CORE00
   effects (muzzle flash, smoke, casings via `roomfx_throw`).
 - Room objects: `obj2ds.py` models placed by `obj_model_set`, drawn only when inside the
-  current camera's view area (PS1 `FUN_80033f70` / `FUN_8002bc00`).
+  current camera's view area (PS1 `FUN_80033f70` / `FUN_8002bc00`). Water, glass and light among
+  them are see-through and animated (`upload_object_texture`, `draw_water`; engine-notes 4).
 
 ### 4.11 The hall terminal (`main.c`, "terminals")
 
@@ -504,7 +518,8 @@ tools/build_assets.sh <extracted disc dir> [ROOM1000 ROOM1010 ...]
 |---|---|---|---|
 | Leon model | `pld2json.py` + `model2ds.py` | PL0/PLD/PL00.PLD (+ W00) | `model/leon.bin`, `_tex.bin` |
 | Leon per weapon | `plw2ds.py` | PL00Wnn.PLW | `model/leon_wNN.bin` |
-| enemies/characters | `em2ds.py` | SLES_009.72 + CDEMD0.EMS | `model/emXX.bin`, `_tex`, `_sets` |
+| Leon's other clothes, Ada | `plw2ds.py [--skin]` | PL02 / 04 / 06 / 08 / 0A / 0E.PLD, PL08W02, PL0EWnn | `model/plXX_wNN.bin`, `_tex`, `_skin` |
+| enemies/characters | `em2ds.py [--ada]` | SLES_009.72 + CDEMD0.EMS, CDEMD2.EMS | `model/emXX.bin`, `_tex`, `_sets`, `_skin`; `emXX_a.bin` while Ada is played; `em40/44/46_chest.bin` the chest that opens; `em36/37_leon.bin` Leon's moves with them (15 parts); `em28/30/31/33/34_shapes.bin` the shapes of the G adult's and Birkin's parts |
 | room lights | `lit2ds.py` | PL0/RDT/*.RDT (section 9) | `room/<rdt>_lit.bin` |
 | doors | `vab2ds.py`, `do2ds.py` | COMMON/DOOR/DOORnn.DO2 | `sound/doorNN.bin`, `door/doorNN_*` |
 | enemy sounds | `enemse2ds.py` | COMMON/SOUND/ENEMSE.VBS | `sound/enemseNN.bin` |
@@ -514,6 +529,8 @@ tools/build_assets.sh <extracted disc dir> [ROOM1000 ROOM1010 ...]
 | inventory | `menu2ds.py`, `itps2ds.py` | ST0.TIM, ITEMALL.PIX, ITPS.ITP | `menu/items.bin`, `pictures.bin` |
 | effects | `esp2ds.py`, `resp2ds.py --core` | CORE00.ESP, CORE01.TIM, TEX_PAL.TIM | `effect/core.bin`, `core_fx.bin` |
 | title screen | `title2ds.py` | TIT_BG.TIM, TMOJI.TIM | `title/*` |
+| options menu | `config2ds.py` | CONFIG.BIN's pictures | `menu/config*.bin` |
+| ending | `ending2ds.py` | (its docstring) | `ending/*`, `reward.bin` the weapons won |
 | map | `map2ds.py` | SLES_009.72 + MAPS.PIX | `menu/maps.bin` (RMP1) |
 | ROM icon | `icon2ds.py` | TIT_BG.TIM (eye) + TMOJI.TIM ("2") | `build/icon.bmp` (32x32, 16 colours) |
 | documents | `files2ds.py` | FILES.TIM | `files/*` |
@@ -561,8 +578,11 @@ DS screen; only host tests. **Host tests run the real engine C files with stubbe
 | Test | Build | Run / purpose |
 |---|---|---|
 | `script_host.c` | `cc -O1 -g -fsanitize=undefined -Isource tests/script_host.c -o build/script_host` | `build/script_host $(ls nitrofiles/room/room????.bin)` (not `room*0.bin`: that also matches the `_rbj_e0.bin` files, counted as "bad header") — runs every room's scripts, reports unknown opcodes, hangs, out-of-range access. `SHOW_SPAWNS=1` prints sce_em_set, `AOTS=1` every AOT (type, data bytes), `ITEMS=1` the item AOTs. |
-| `enemy_host.c` | `cc -O1 -g -fsanitize=undefined -Itests/stubs -Isource tests/enemy_host.c source/script.c source/enemy.c source/plc.c -o build/enemy_host -lm` | one room's enemies vs a fake Leon. Env: `TICKS` (default 100), `PX`/`PZ`/`PY` (Leon position), `NOISE` (from tick `NOISE_AT` on), `SHOOT` (Leon shoots every 15 ticks), `MASH` (button mashing when grabbed), `TRACE` (per-tick enemy dump with y and surface, sounds, blood), `ZONES=nitrofiles/room/room1020_blk.bin`, `WALLS` (use room collision; the lickers' wall crawl reads the boxes always), `EVENT=n` (start event function n at tick 5, e.g. `EVENT=3` lets the arms of room 205 out), `MEMBERS=tick:slot:member:value,...`, `LOOK=<Leon's facing>` (what his head turns to, every 45 ticks), `SPAWN=slot:type:flags:x:y:z:dir,...` (an enemy the script only sets behind flags, e.g. room 10A's wall licker `0:0x22:0x0101:-27000:-3000:-12400:1024`), `FLAGS=array:bit,...` (set after the room's init, e.g. `1:3` for the partner following), `PDIR` (Leon's facing, DS units), `PMOVE=from:to:vx:vz` (Leon walks that much a tick in those ticks, facing that way), `USE=tick:item[:aot]` (the item USEd at that tick: variable 2, and variable 0 = the AOT; e.g. `USE=20:0x2f:2` lights room 206's fireplace). |
-| `cutscene_host.c` | `cc -Itests/stubs -Isource tests/cutscene_host.c source/script.c source/enemy.c source/plc.c -o build/cutscene_host` | `./build/cutscene_host nitro:/room/room3010.bin <event> [ticks]` — runs a scene (plc, messages, cuts, voices, spawns); ends when no thread runs. Loads `_rbj_eN.bin` and `_rbj_p.bin`. `TRACE_MEMBERS=1` prints the script's enemy member sets (e.g. when room 201's event 4 signals its licker). |
+| `enemy_host.c` | `cc -O1 -g -fsanitize=undefined -Itests/stubs -Isource tests/enemy_host.c source/script.c source/enemy.c source/plc.c -o build/enemy_host -lm` | one room's enemies vs a fake Leon. Env: `PREFLAGS=4:0x89` (flags before the room script), `SHOVE` (Leon stays where he is pushed), `TICKS` (default 100), `PX`/`PZ`/`PY` (Leon position), `NOISE` (from tick `NOISE_AT` on), `SHOOT` (Leon shoots every 15 ticks), `MASH` (button mashing when grabbed), `TRACE` (per-tick enemy dump with y and surface, sounds, blood), `ZONES=nitrofiles/room/room1020_blk.bin`, `WALLS` (use room collision; the lickers' wall crawl reads the boxes always), `EVENT=n` (start event function n at tick 5, e.g. `EVENT=3` lets the arms of room 205 out), `MEMBERS=tick:slot:member:value,...`, `LOOK=<Leon's facing>` (what his head turns to, every 45 ticks), `ROCKET=tick` (the rocket launcher is fired at the second tyrant), `SPAWN=slot:type:flags:x:y:z:dir,...` (an enemy the script only sets behind flags, e.g. room 10A's wall licker `0:0x22:0x0101:-27000:-3000:-12400:1024`), `FLAGS=array:bit,...` (set after the room's init, e.g. `1:3` for the partner following), `PARTNER_HP` (her kept health, 0 at a new game), `PLAYED=14` (Ada is played: the enemies of CDEMD2), `SHOOT_UNTIL` (no more shots from that tick on), `SPARE` (Leon's health by main.c's rule: a first hit that would kill by 14 or less leaves him 0, for the enemies that bite his head off then), `PDIR` (Leon's facing, DS units), `PMOVE=from:to:vx:vz` (Leon walks that much a tick in those ticks, facing that way), `USE=tick:item[:aot]` (the item USEd at that tick: variable 2, and variable 0 = the AOT; e.g. `USE=20:0x2f:2` lights room 206's fireplace). |
+| `roomfx_host.c` | see the file's head | runs every effect of a room: starts, moves, ends, stays inside its data |
+| `save_host.c` | see the file's head | the power goes at every step of a save; the slots must be the old or the new ones |
+| `player_host.c` | see the file's head | Leon to Ada and back at the doors, with a save in between; the clothes of 208 |
+| `cutscene_host.c` | `cc -Itests/stubs -Isource tests/cutscene_host.c source/script.c source/enemy.c source/plc.c -o build/cutscene_host` | `./build/cutscene_host nitro:/room/room3010.bin <event> [ticks]` — runs a scene (plc, messages, cuts, voices, spawns); ends when no thread runs. Loads `_rbj_eN.bin` and `_rbj_p.bin`. `PREFLAG=4:89` sets flags before the room script (comma list), `PX`/`PY`/`PZ` place Leon, `FROM=0x404 CUT=8` lets him come from a room, `PLAYER=14` as Ada; event `-1` = only the arrival. `TRACE_MEMBERS=1` prints the script's enemy member sets (e.g. when room 201's event 4 signals its licker). |
 | `door_host.c` | `cc -Itests/stubs -Isource tests/door_host.c source/script.c -o build/door_host` | `build/door_host 0` — door program positions; `DOOR_DUMP=30,120` dumps frames. **Stale:** misses many `game_*` stubs and does not link. |
 | `music_host.c` | `cc -O1 -g -fsanitize=undefined -Itests/stubs -Isource tests/music_host.c -o build/music_host -lm` (`-DMAX_VOICES=n` to try other limits) | `./build/music_host <stage> <room hex> [seconds] [frame:id:op,...] [slow]` — plays a room's music: voices busy, notes that took a sounding voice (held / fading), DS channels missing (one-shots free theirs at their end), sound messages per frame, summed channel volume (peak/average; the DS clips past about 127, the music's limit is 160). |
 
@@ -582,8 +602,26 @@ script.c/enemy.c, add a stub to all four host tests** (this session added
 
 ### 7.3 Compile check of the DS build
 
+`make clean && make WARN=1` reports what the room scripts want and the port lacks (`script_warn`).
 `make ...` must build with no warnings (the Makefile uses `-Wall`). Unused static functions
 produce warnings -> remove them.
+
+Entering a room (engine-notes.md, "Order of a frame and of a room change"): a door only notes itself
+(`use_door`, `door_noted`), `change_room` follows at the end of the tick. `enter_room` places Leon and the
+camera, runs the init script and all threads once (`script_room_enter`), then every enemy's start
+(`enemy_room_start`); `first_camera` shows the picture. `play_reset` clears what a new game, a load or a death
+must not keep. A new static that belongs to a room or a game goes into one of these.
+Speed: `model_turn` (turn.c) and `draw_bone` lie in the ITCM. The hardware divider and square root may only be
+used by the main thread, never in an interrupt.
+Bursting parts: one system, `burst_part` / `bursts_tick` / `bursts_draw` (enemy.c), for Ivy, the moth
+and the scripts' `sce_parts_bomb`. `dark_parts` are the parts an enemy's own routine does not show,
+`parts_off` those a script switched off, `hide_bones` those torn off.
+Steps: every enemy moves with `step_to` (enemy.c): the whole step, then out of the others' cylinders
+(`put_apart`) and out of the room's boxes (`game_push_out`, main.c). `script_flags` (CHAR_NO_BODY,
+CHAR_STAYS, CHAR_NO_WALLS) switch parts of it off.
+Birkin's looks (`bk`, `load_shapes`, enemy.c): shapes, sizes and tints of single parts and the roving
+eyes, one Birkin per room. Every type's own shadow is in the table
+`init_shadow` (half sizes, as on the PS1); a room script can change it.
 
 ### 7.4 What only the user can test
 
@@ -678,13 +716,13 @@ sounds (fixed after report), map look (iterated), 301 Ben scene no freeze (fix d
 confirm), icon (made from disc).
 
 Specific risks:
-1. Dog / crow / licker / spider / Mr X AIs are first versions: speeds and distances from the
-   PS1 code but state transitions simplified; may look jumpy. Mr X (Leon B) has no scripted
-   appearances logic beyond sce_em_set; his knockdown/stagger missing.
+1. The enemies follow the PS1's states since December 2026 (docs/enemy-*.md); none of that was
+   checked in the game yet. Mr X (Leon B) appears where the scripts put him, goes down under fire
+   and gets up again (`docs/enemy-others.md` section 6).
 2. SMG / flamethrower continuous fire: flamethrower has no flame effect sprite yet (only sound
    and damage); SMG casing rate maybe too high. The rocket launcher (Leon B) hits at once
    (no flying rocket). Update November 2026: the flamethrower's flame was there already,
-   the rocket now flies (core effect 2 sub 5, `rocket_tick`; speed guessed) and Mr X
+   the rocket now flies (core effect 2 sub 5, `rocket_tick`, 768 a frame from the effect's own data) and Mr X
    flinches and goes down under 20000 HP (`tyrant_shot`).
 3. Leon B: chosen at NEW GAME (the PS1 needs Claire A's clear data from disc 2); its start
    from ENDING.BIN, the rest is the room scripts with flag 1:1 - not played through.
@@ -692,30 +730,31 @@ Specific risks:
 5. Message paging: question boxes use 3 text lines + YES/NO; long questions may be cut.
 6. Partner (slot 0xff): follows Leon while flag 1:3 is set and shoots zombies (PS1 routine
    `FUN_8005be50`, `docs/enemy-others.md` section 17); her shot's sound source and damage are
-   assumed (the VP70's); being hit, the spiders' reactions and the health animations are not
-   ported.
-7. Alligator (0x23, room 40A0): ported (course, cylinder, explosion -> flag 5:0x1e); its camera
-   cuts and the exact bite are not.
-8. G (Birkin 0x30-0x36), cockroaches (0x29): placeholder AI (the G adult 0x28 of 303 has its
-   own now, `docs/enemy-others.md` section 16); Ivy's vines and damage values are approximations.
-   Moth spores, moth modes 2/6/7/9/12 and the larva spawners (room 614) are not ported.
+   assumed (the VP70's). Her HP (`0x800cc780`, 0 until room 410), the spiders' and dogs' bites on
+   her (thrown back / forward), her death and the death sequence that follows, her health
+   animations and her reactions to the spiders (aimed up / straight / down) are ported.
+7. Alligator (0x23, room 40A0): ported with its cameras (`alligator_*` in enemy.c), the bite on the
+   gas cylinder, the explosion (-> flag 5:0x1e) and the escape; not the cylinder's own polygons
+   flying apart, and the escape of scenario B (0x80102898) never ran. Nothing of it was seen in the game.
+8. Cockroaches (0x29): ported (`roach_*`): they cost no health; many of them on Leon for long kill
+   him, keys shake them off. Those on him are drawn with his parts (`enemy_draw_clinging`).
 9. Lickers and spiders on walls and ceilings are ported (`docs/enemy-others.md` sections 4
-   and 5) but not tested on the DS yet; the spiders' poison hits at once instead of flying.
+   and 5) but not tested on the DS yet; the spiders' poison flies (`spider_spit`).
 10. Grenade launcher, bowgun, spark shot (Claire's) not in `weapons[]`.
 11. Ending: the movie, the picture and the results (rank, time, saves) are ported
-    (`ending.c`, engine-notes section 8); the rewards, the clear data for the B scenario and
-    the extra modes are not. Options menu, Claire/B scenario: none.
+    (`ending.c`, engine-notes section 8); the rewards and the clear data (Leon's other
+    scenario; a slot with `saves == 0`) too,
+    the extra modes (engine-notes section 8, "The extra modes"; `make DEBUG_HEAP=1` offers them at
+    NEW GAME). Claire: none.
 12. Ada model looks odd — confirmed identical to disc data; no change needed.
 
 ---
 
-13. **Main RAM is tight** (about 3 MB of heap). In room 207 (four zombies, two models, the
-    260 KB enemy sound set 56, MAIN07) a full set left no room: the zombies went silent or
-    unseen, the first licker could be missing on coming back. Since November 2026 the item
-    pictures (`menu/pictures.bin`, 787 KB) and the map pages (`menu/maps.bin`, 167 KB) are read
-    one at a time, and a room's new music banks are read after the old ones are freed
-    (`music_preload`). Keep large files out of RAM (read what is shown), and watch the heap
-    when adding resident data.
+13. **Main RAM is tight** (2.9 MB of heap; the fullest room, 617, leaves 396 KB). `tools/heap_rooms.py`
+    works out every room, `tools/gx_budget.py` the vertices and polygons; run both after adding files.
+    `load_room` frees all of the old room before it reads the new one, so the heap stays whole; if a
+    file still finds no place, `spare_memory` gives up the map's buffers. `make clean && make
+    DEBUG_HEAP=1` shows heap, vertices, polygons and frame time over the game's screen.
 
 ## 10. Next steps (suggested order)
 
@@ -727,243 +766,20 @@ in scenes. What is left:
 1. The user plays Leon A through on the DS; fix what turns up (state of the last PRs).
 2. Release: PR develop -> main, then delete develop (remote + local) and recreate from main.
 3. Leon B through (NEW GAME choice): Mr X's scripted appearances; play it through on the DS.
-4. Ending rest: rewards (special weapons with endless rounds), clear data, extra modes.
-5. Partner AI rest: states 6-10, spiders, her shot sound (`obj[0] >> 29` is her aim, not a weapon).
-6. Polish: gore variants (torn upper body, a lost arm in play; the scripts' bursting and dropping
-   parts are in; the head burst is in: shotgun aimed up from
-   near, the magnums' killing hit), SPU reverb, the G forms'
-   and moths' real AIs, an options menu (volumes, controls); the opcodes still skipped
-   (engine-notes section 1, "More opcodes": `plc_neck`, `parts_set`, the lights ...).
-7. Performance on the real DS (polygon budget in rooms with many enemies; VERTEX_LIMIT).
+4. The smaller points of CHECKLIST B, reverb among them.
+5. Performance on the real DS (polygon budget in rooms with many enemies; VERTEX_LIMIT).
 
 ---
-## Appendix A. Functions per source file (generated)
+## Appendix A. Finding a function
 
-Non-static and static function definitions, `file:line name`. Use as an index.
-
-### source/assets.c (     112 lines)
+A list with line numbers was out of date after a day. The definitions of a file:
 
 ```
-9   asset_load    28  asset_free  33  room_load
-60  room_message  68  model_load  85  masks_load
+grep -nE '^[a-z].*\)( \{.*)?$' source/enemy.c
 ```
 
-### source/door.c (     483 lines)
-
-```
-65   setup_camera      78   rd16          79   ru16
-80   var               82   func_start    88   start_thread
-100  base              102  push          108  unwind
-118  condition_failed  140  compare       153  calc
-168  work_part         174  member_store  186  member_load
-197  run_thread        378  door_begin    419  apply_part
-429  render            450  door_frame    467  door_end
-```
-
-### source/effect.c (     211 lines)
-
-```
-45   effect_load   70   effect_clear  75   find_anim
-83   effect_spawn  113  effect_blood  119  effect_tick
-149  effect_count  157  effect_draw
-```
-
-### source/enemy.c (    3236 lines)
-
-```
-88    game_player_voice    89    game_player_damage  92    game_player_died
-93    game_player_hurt     94    game_player_killed  206   is_person
-219   anim_model           221   enemy_set_room_set  233   free_type
-244   enemy_room_reset     259   model_gx_cost       289   load_type
-364   rand                 366   set_anim            378   enter_state
-409   enemy_spawn          487   enemy_sound_set     507   sound_at
-512   moan                 525   enemy_member_get    550   enemy_member_set
-576   enemy_count          585   present             588   crowded
-605   enemy_blocks_player  619   frame_speed         625   angle_to
-632   turn_toward          651   in_cone             660   anim_step
-673   walk                 690   lurk                736   can_grab
-746   is_zombie            747   strike              767   turned_offset
-776   grab_place           783   start_grab          810   grab_player
-874   grab_zombie          946   chase               1019  lunge
-1040  lying                1068  start_script_mode   1080  script_mode
-1169  is_dog               1171  set_anim            1175  dog_run_anim
-1182  dog_speed_up         1188  dog_slow_down       1195  turn_delta
-1203  move_dir             1219  dog_fall            1231  dog_enter
-1237  dog_spawn            1249  abs                 1254  dog_idle
-1304  dog_circle           1337  dog_can_attack      1351  dog_hunt
-1414  dog_bites            1435  dog_attack          1521  dog_shot
-1547  dog_thrown           1598  dog_step_sound      1608  dog_tick
-1651  is_crow              1653  set_anim            1655  crow_spawn
-1663  crow_release         1671  crow_move           1678  crow_tick
-1884  crow_shot            1938  is_licker           1939  lick_kind
-1940  set_anim             1942  licker_spawn        1954  licker_hears
-1963  licker_hits          1978  licker_step         1986  licker_tick
-2161  licker_shot          2204  is_spider           2205  is_spiderling
-2207  spider_spawn         2221  spider_bites        2232  spiderling_tick
-2252  spider_tick          2419  spider_shot         2464  is_tyrant
-2466  tyrant_spawn         2474  tyrant_tick         2544  update_pose
-2585  enemy_body           2599  enemy_body_back     2610  enemy_plc
-2628  plc_step             2644  enemy_set_zones     2651  zone_at
-2669  portal               2689  idist8              2701  path_goal
-2778  update_goal          2796  enemy_tick          2882  enemy_grabbing
-2884  present              2889  on_ground           2894  enemy_aim_target
-2926  fall                 2941  push_tick           2953  blood_burst
-2964  enemy_hit            3096  fallen              3124  draw_bone
-3155  enemy_draw           3227  enemy_debug_print
-```
-
-### source/main.c (    3551 lines)
-
-```
-179   health_level            225   texture_write         247   reserve_mask_texture
-267   fatal                   275   upload_leon_textures  295   show_camera_view
-341   set_camera              348   free_objects          361   texture_size
-363   rd32                    365   load_objects          389   object_entry
-391   upload_object_texture   416   is_item_model         425   upload_objects
-435   game_object_set         450   roomfx_on             451   roomfx_kill
-453   game_floor_sound_set    461   game_object_hide      467   game_object_member
-480   game_object_member_set  492   in_view_area          508   draw_objects
-537   load_room               599   load_room_index       608   build_hierarchy
-627   setup_camera            665   view_camera           670   camera_sees
-702   setup_projection        719   update_pose           746   draw_bone
-772   draw_player             785   draw_masks            823   stores_test_triangle
-841   calibrate_culling       855   die_target            864   die_camera_tick
-886   die_orbit_start         903   die_show_picture      921   die_picture_level
-933   die_tick                1020  model_colour          1035  render_frame
-1062  fade                    1075  point_in_quad         1091  player_floor
-1097  is_slope                1107  penetration           1135  blocked_for
-1149  blocked                 1158  update_height         1189  camera_has_zones
-1199  check_camera_switch     1237  set_anim              1246  set_special_anim
-1253  place_player            1277  terminal_start        1288  game_busy
-1291  terminal_step           1335  game_show_message     1341  menu_message_open
-1343  game_cut_change         1349  game_set_player_pos   1357  game_set_player_dir
-1359  game_voice              1364  voice_playing         1366  game_player_member
-1377  game_player_member_set  1389  player_body           1398  player_body_back
-1408  game_plc                1428  script_move_tick      1440  game_spawn_enemy
-1448  game_enemy_sound        1456  game_player_voice     1463  game_player_damage
-1477  game_player_grabbed     1488  game_player_pose      1509  game_player_hurt
-1528  game_player_killed      1539  hurt_tick             1555  game_player_died
-1560  game_bgm_control        1575  game_movie            1587  game_bgmtbl_set
-1593  game_menu_sound         1598  game_blood            1603  game_enemy_member
-1608  game_enemy_member_set   1614  segment_hits_box      1645  sight_box_hit_flags
-1660  sight_box_hit           1665  game_sight_blocked    1690  stands_in
-1696  tall_wall               1703  update_occlusion      1716  camera_occluded
-1735  game_blocked            1744  game_play_sound       1750  game_set_box_flag
-1778  sd_rom_read             1807  sd_rom_close          1819  nitro_init
-1861  pick_enemy_bank         1877  enter_room            1890  new_game
-1920  choice_frame            1933  file_pages            1941  show_file_page
-1959  show_file               2018  map_page              2077  map_piece
-2121  map_mark_room           2132  map_colour            2147  map_palette
-2178  map_load                2201  map_draw              2232  map_live
-2269  open_files              2287  any_save              2298  pick_slot
-2320  use_typewriter          2379  load_game             2412  show_title
-2432  title_screen            2474  start_game          
-2506  use_door                2567  trigger               2625  game_aot_on
-2633  check_aots              2664  move_forward          2732  is_auto
-2738  weapon_in_hand          2751  apply_weapon_texture  2775  update_weapon_model
-2803  leon_point              2843  throw_casing          2885  shot_effects
-2904  is_auto                 2906  start_reload          2914  reload_tick
-2941  fire                    2969  auto_fire_tick        3037  update_aim
-3087  update_player_frame     3118  floor_sound           3131  step_forward
-3139  special_root_motion     3156  special_move_tick     3208  box_in_front
-3224  try_special_move        3252  update_player_tick    3328  aot_name
-3339  print_status            3366  update_menu           3408  main
-```
-
-### source/menu.c (    1036 lines)
-
-```
-58   col                60   fill                  68   frame
-76   text               92   text_end              96   text_wrapped
-120  text_box           127  icon                  138  item_name
-145  is_weapon          147  slot_pos              153  draw_slot
-172  draw_commands      186  ecg_wave              209  draw_condition
-239  draw_portrait      248  draw_weapon           266  draw_picture
-280  redraw             297  show_screen           310  pause_init
-353  pause_show         364  menu_init             393  menu_debug
-406  menu_debug_on      408  menu_message          418  draw_message
-442  menu_message_open  448  draw_choice           462  menu_choose
-517  shows_count        519  box_inv_pos           525  draw_item_box
-576  menu_item_box      683  menu_overlay          693  menu_overlay_end
-700  menu_picture       706  menu_focus            713  menu_has_focus
-718  menu_lower_map     720  menu_lower_toggle     722  set_info
-750  spare_ammo         767  inventory_spare_ammo  774  inventory_reload
-791  combine            834  command               869  combine_with
-876  touched_slot       887  menu_frame
-```
-
-### source/movie.c (     172 lines)
-
-```
-40   clock_tick  46  clock_start   52  clock_ticks
-54   clock_stop  56  clear_screen  62  movie_play
-166  movie_end
-```
-
-### source/music.c (     430 lines)
-
-```
-56   set_tempo        64   varlen             76   voice_stop
-83   music_duck       85   music_stop         95   music_playing
-97   music_play       138  note_rate          145  note_off
-154  play_tone        191  note_on            198  bend
-213  event            280  music_frame        316  table_load
-323  table_pairs      332  music_table_reset  339  music_table_get
-349  music_table_put  358  music_table_set    370  music_room
-400  music_control
-```
-
-### source/plc.c (     271 lines)
-
-```
-31   rd16         33   table      36   angle_to
-41   angle_diff   44   turn_to    51   turn_toward
-56   start_anim   66   loop_anim  76   forward
-82   plc_command  144  play       168  facing
-173  arrived      185  plc_tick
-```
-
-### source/roomfx.c (     417 lines)
-
-```
-64   parse         93   roomfx_load   142  upload
-184  find          195  rd16          197  roomfx_spawn
-233  roomfx_throw  264  roomfx_on     272  roomfx_kill
-279  roomfx_tick   338  roomfx_count  347  roomfx_draw
-```
-
-### source/save.c (      95 lines)
-
-```
-28  save_init   54  save_available  56  save_read
-85  save_write
-```
-
-### source/script.c (     819 lines)
-
-```
-95   rd16                96   ru16                98   function_start
-107  flag_get            114  flag_set            124  cut_replace
-125  cut_auto_enabled    127  inventory_has       136  stacks
-138  inventory_add       156  script_state_get    162  script_state_set
-168  script_state_reset  174  inventory_reset     181  aot_rect
-190  aot_quad            199  aot_head            212  op_aot
-252  op_aot_reset        265  work_member         276  work_member_set
-287  start_thread        307  script_start_event  313  call_base
-318  push_block          333  unwind              350  condition_failed
-374  compare             387  calc                405  var
-408  run_thread          753  script_tick         764  script_camera_changed
-770  script_room_enter
-```
-
-### source/sound.c (     105 lines)
-
-```
-9    sound_init   14  sound_bank_load  28  sound_bank_free
-33   find         45  sound_play       55  sound_frames
-67   voice_stop   77  voice_play       99  voice_playing
-101  voice_frame
-```
+Each file starts with a comment that says what it is for; the parts of enemy.c, main.c and the
+others are set off by `// ------ name` lines (`grep -n '^// ---' source/enemy.c`).
 
 ## Appendix B. Named PS1 functions (tools/research/re2_symbols.txt)
 
@@ -1219,17 +1035,17 @@ From `SHOW_SPAWNS=1 build/script_host nitrofiles/room/room*0.bin` (type hex x co
 | 702 | 41x1 2bx1 |
 | 703 | 4fx1 55x1 |
 
-Type key: 0x10-0x1F zombies, 0x20 dog, 0x21 crow, 0x22 licker, 0x23 alligator, 0x24 licker (red), 0x25 spider, 0x26 small spider, 0x27 plant?, 0x28 moth?, 0x29 ?, 0x2a Mr. X, 0x2b-0x2f G forms / Ivy, 0x40+ people.
+Type key: 0x10-0x1F zombies, 0x20 dog, 0x21 crow, 0x22 licker, 0x23 alligator, 0x24 licker (red), 0x25 spider, 0x26 small spider, 0x27 G embryo, 0x28 G adult, 0x29 cockroach, 0x2a Mr. X, 0x2b second tyrant, 0x2c burning arm, 0x2d zombie arms, 0x2e / 0x39 Ivy, 0x2f vines, 0x30 / 0x31 / 0x33 / 0x34 / 0x36 / 0x37 Birkin, 0x3a moth, 0x3b larvae, 0x3e / 0x3f lab machines, 0x40+ people.
 
 ## Appendix D. Existing docs
 
-- `docs/damage.md` (     263 lines): RE2 (PS1, SLES-00972) – hits and weapon damage
-- `docs/enemy-others.md` (     292 lines): RE2 (PS1, SLES-00972) – dog, crow, licker
-- `docs/enemy-zombie.md` (     258 lines): RE2 (PS1, SLES-00972) – zombie AI
-- `docs/engine-notes.md` (     144 lines): RE2 (PS1, SLES-00972) – scripts, cutscenes, effects, media
-- `docs/how-re2ds-works.md` (     164 lines): How re2ds works – from the disc image to the DS ROM
-- `docs/player-control.md` (     311 lines): RE2 (PS1, SLES-00972) – player control
-- `ROADMAP.md` (     109 lines): re2ds – roadmap to the complete game
-- `README.md` (     298 lines): re2ds – Resident Evil 2 (PS1) on the Nintendo DS
+- `docs/damage.md`: RE2 (PS1, SLES-00972) – hits and weapon damage
+- `docs/enemy-others.md`: RE2 (PS1, SLES-00972) – all enemies but zombies
+- `docs/enemy-zombie.md`: RE2 (PS1, SLES-00972) – zombie AI
+- `docs/engine-notes.md`: RE2 (PS1, SLES-00972) – scripts, cutscenes, effects, media
+- `docs/how-re2ds-works.md`: How re2ds works – from the disc image to the DS ROM
+- `docs/player-control.md`: RE2 (PS1, SLES-00972) – player control
+- `ROADMAP.md`: re2ds – roadmap to the complete game
+- `README.md`: re2ds – Resident Evil 2 (PS1) on the Nintendo DS
 
 End of handoff. Keep this file updated at the end of each larger session.

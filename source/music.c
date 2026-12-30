@@ -46,6 +46,7 @@ static int duck = 127;
 // the first such command of the room (0x800df0f0, kept at 0x800d081a, which
 // each room start forgets); 100 = as before. Room 604's scene turns it down.
 static int scale = 100;
+static int bgm_volume = 100, mono; // the options menu (0x800e050c, 0x800c6221)
 #define FADE_FRAMES 90          // fade out (FUN_800755b8(seq, 0x7f, 0x5a))
 #define PROGRAMS 16             // programs whose volume and pan sce_bgm_control sets
 
@@ -250,13 +251,13 @@ static void voice_mix(const Voice *v, int *volume, int *pan)
         bgm_pan += b->prog_pan[t->program] - 64;
     }
     int x = t->volume * v->pl->ch_volume[v->midi] / 127 * v->velocity / 127 * MASTER_VOLUME * 16 / 127 * duck / 127;
-    x = x * scale / 100;
+    x = x * scale / 100 * bgm_volume / 100;
     x = x * vol / 127;
     if (v->pl->fade)
         x = x * v->pl->fade / FADE_FRAMES;
     *volume = x;
     int p = v->pl->ch_pan[v->midi] + (t->pan - 64) + bgm_pan;
-    *pan = p < 0 ? 0 : p > 127 ? 127 : p;
+    *pan = mono ? 64 : p < 0 ? 0 : p > 127 ? 127 : p;
 }
 
 // libsnd applies volume and pan changes to the notes already sounding
@@ -806,14 +807,17 @@ void music_frame(void)
 }
 
 // bgm_table.bin: u8 stages, u8 first room[stages], u16 rooms, then main, sub
-// per room. Kept in RAM: sce_bgmtbl_set changes it and saves keep it, as the
-// PS1's copy at 0x800cc2cc is part of its save state.
+// per room: scenario A's, B's, the extra modes' (blocks 0, 2 and 4 of INIT_TBL.DAT).
+// The first is the one in use, kept in RAM: sce_bgmtbl_set changes it and saves
+// keep it, as the PS1's copy at 0x800cc2cc is part of its save state.
 static uint8_t *table;
+
+static uint32_t table_size;
 
 static int table_load(void)
 {
     if (!table)
-        table = asset_load("nitro:/music/bgm_table.bin", NULL);
+        table = asset_load("nitro:/music/bgm_table.bin", &table_size);
     return table != NULL;
 }
 
@@ -826,12 +830,15 @@ static uint8_t *table_pairs(int *bytes)
     return table + 3 + stages;
 }
 
-void music_table_reset(void)
+void music_table_reset(int which)
 {
     scale = 100; // a new game: full volume
     asset_free(table);
     table = NULL;
-    table_load();
+    int bytes;
+    uint8_t *pairs = table_pairs(&bytes);
+    if (pairs && which && pairs + (which + 1) * bytes <= table + table_size)
+        memcpy(pairs, pairs + which * bytes, bytes);
 }
 
 int music_table_get(uint8_t *out, int max)
@@ -1032,6 +1039,16 @@ void music_scale(int percent)
     }
     MUSIC_UNLOCK();
 }
+void music_settings(int percent, int one_channel)
+{
+    MUSIC_LOCK();
+    voices_init(); // called at boot: until then every voice seems to play on channel 0
+    bgm_volume = percent;
+    mono = one_channel;
+    voices_update(NULL, -1);
+    MUSIC_UNLOCK();
+}
+int music_volume(void) { return bgm_volume; }
 void music_stop(void) { MUSIC_LOCK(); music_stop_unlocked(); MUSIC_UNLOCK(); }
 int music_yield(void) { MUSIC_LOCK(); int r = music_yield_unlocked(); MUSIC_UNLOCK(); return r; }
 int music_lend(int frames) { MUSIC_LOCK(); int r = music_lend_unlocked(frames); MUSIC_UNLOCK(); return r; }

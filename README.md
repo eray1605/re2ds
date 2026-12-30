@@ -5,7 +5,7 @@ SLES-00972). It is not an emulator: converters turn the data of *your own* disc 
 formats, and a C engine (devkitARM + libnds) plays them with the game's original rules,
 reverse engineered from the PS1 executable.
 
-![re2ds running on a Nintendo DSi XL: Leon in the alley behind the gun shop, the status screen on the lower screen](docs/images/dsi-xl.jpg)
+![re2ds running on a Nintendo DSi XL: Leon in the alley behind the gun shop, an earlier version with the game on the upper screen](docs/images/dsi-xl.jpg)
 
 *Running on real hardware (Nintendo DSi XL).*
 
@@ -23,24 +23,29 @@ Playable from the opening movie through Leon's disc 1 rooms:
 - **Leon:** tank controls, walk / run / turn with the original turn rates and health
   animations, pose blending, climbing / jumping down, aiming with auto-aim (standing enemies
   before those on the ground), firing with muzzle flash and casings, reloading, the empty
-  click, the knife.
-- **Enemies:** zombies with the original AI (lurking, chasing over path zones, grab and bite,
-  struggling free, hit reactions, falling, dying, eating), people moved by the room scripts
-  (Kendo).
+  click, the knife, turning his head, being poisoned; the special weapons.
+- **Enemies:** every type the rooms of disc 1 use, after the PS1's own code: zombies, dogs,
+  crows, lickers, spiders, Ivy, moth, cockroaches, the alligator, Mr X and all forms of G;
+  the partner (Ada) and the people moved by the room scripts.
+- **Scenarios:** Leon A and Leon B, NORMAL and EASY, the parts played as Ada.
 - **Scripts:** a SCD bytecode interpreter covering every opcode used on disc 1: flags,
   threads, AOTs, items, messages, cutscenes (`plc_*`), camera cuts, voices, effects.
-- **Status screen** on the lower screen: inventory, equip, check with the item pictures,
-  combine (loading weapons, mixing herbs), menu sounds.
+- **Two screens:** the map always on the upper one, the game on the lower one.
+- **Status screen** (START, over the game, with touch): inventory, equip, check with the item pictures,
+  combine (loading weapons, mixing herbs), the item box, the files, menu sounds.
+- **Title and options:** LOAD GAME / NEW GAME / OPTION; control type, stereo or mono, volumes.
+- **Ending:** movie, results with the rank, the special weapons as a reward, and the clear data
+  to go on with Leon's other scenario.
 - **Sound:** sound effects per room, footsteps, music (the PS1 sequences on a DS sequencer),
   voice clips (XA) for all stages, the opening movies with sound.
 - **Effects:** blood, muzzle fire, smoke, fires, glass shards (the PS1's ESP sprites with
   their real palettes).
 - **Death:** the PS1's death sequence (white flash, circling camera, YOU DIED).
 - **Saving:** at the typewriters with an ink ribbon, 12 slots in `re2ds.sav` on the SD card;
-  NEW GAME / LOAD GAME at the start and after dying.
+  the options in `re2ds.cfg` beside it.
 
-Still missing (see [ROADMAP.md](ROADMAP.md)): the bosses (alligator, G) and the other enemy
-types, options and ranking, Claire's disc.
+Much of this is tested on the PC only and not yet played through; [docs/CHECKLIST.md](docs/CHECKLIST.md)
+lists what is missing or to be checked. Not there (see [ROADMAP.md](ROADMAP.md)): Claire's disc.
 
 ## Repository layout
 
@@ -61,14 +66,16 @@ Main engine modules:
 |------|------|
 | `main.c` | game loop, rooms, cameras, Leon, rendering, weapons, death sequence |
 | `script.c` | the room script interpreter (SCD), flags, AOTs, inventory |
-| `enemy.c` | zombies and people, path zones, grabbing, hits |
+| `enemy.c` | all enemies, the partner and people, path zones, grabbing, hits |
 | `plc.c` | characters moved by the scripts (cutscenes) |
 | `door.c` | door animations (DO2 programs) |
-| `menu.c` | the status screen on the lower screen |
+| `menu.c` | the status screen and the other menus on the lower screen, subtitles on the upper one |
+| `options.c` | the options menu |
+| `ending.c` | the ending: results, rank, rewards |
 | `effect.c`, `roomfx.c` | blood and casings; ESP effects of the core and the rooms |
 | `sound.c`, `music.c` | sound banks, voices, the music sequencer |
 | `movie.c` | movie player (FMV) |
-| `save.c` | save games on the SD card |
+| `save.c` | save games and settings on the SD card |
 | `assets.c` | file loading from NitroFS |
 
 ## Building
@@ -177,7 +184,7 @@ make
 The English disc has no text for what is spoken. `tools/build_assets.sh` can make subtitles
 for the cutscene voices and the movies with speech recognition
 ([whisper.cpp](https://github.com/ggml-org/whisper.cpp)) from your own disc's audio; they
-are shown on the lower screen. Without whisper the step is skipped.
+are shown on the upper screen, under the map. Without whisper the step is skipped.
 
 ```bash
 brew install whisper-cpp            # Linux: build whisper.cpp, put whisper-cli on the PATH
@@ -211,11 +218,12 @@ need them like that.
 | B | run (hold with up) |
 | A | action: doors, items, examine; fire while aiming |
 | R | aim (hold); up / down aims high / low |
+| L while aiming | control TYPE C: turns to the next enemy |
 | B during a door | skips the door animation |
-| START | inventory (pauses the game); skips a movie |
-| Y | lower screen during play: the map (default) or the status screen |
-| touch the map | opens the inventory; on the map's title: the next floor you have been to |
-| touch | select in the inventory |
+| SELECT | the options |
+| START | opens and closes the inventory (pauses the game); skips a movie |
+| Y | the map: the next floor you have been to |
+| touch | select in the inventory, the other menus and YES / NO questions |
 | L in the inventory | the documents (files) found so far |
 | A / B while reading a document | next page / close (left: page back) |
 
@@ -264,6 +272,9 @@ cc -Itests/stubs -Isource tests/cutscene_host.c source/script.c source/enemy.c s
 build/cutscene_host nitro:/room/room1010.bin 0x16 1200
 ```
 
+The others (`save_host.c`, `options_host.c`, `ending_host.c`, `player_host.c`, `music_host.c`, …) have
+their build line at the top of the file.
+
 `tools/scd_disasm.py ROOM1010.RDT` disassembles a room's scripts; `--check` validates the jump
 targets of all block opcodes over all rooms.
 
@@ -281,10 +292,10 @@ PS1 functions and tables they reproduce (`FUN_8003ed74`, `0x8009f560`, …). The
 - [player-control.md](docs/player-control.md) – input, the player state machine, turning,
   aiming, firing, reloading
 - [enemy-zombie.md](docs/enemy-zombie.md) – the zombie AI
-- [enemy-others.md](docs/enemy-others.md) – dog, crow, licker, the enemy load table
+- [enemy-others.md](docs/enemy-others.md) – all other enemies, the partner, the enemy load table
 - [damage.md](docs/damage.md) – hit checks, damage tables, hit reactions, head shots
 - [engine-notes.md](docs/engine-notes.md) – scripts, cutscenes, voices, room objects, effects,
-  item pictures, movies, the death sequence
+  item pictures, movies, the death sequence, the ending, the options
 
 To look at the code yourself, wrap the executable as an ELF (optionally with an overlay such as
 the zombie code or `DIEDEMO.BIN`) and open it in Ghidra:

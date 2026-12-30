@@ -1,6 +1,8 @@
 // Host test for the door sequence: runs a door program with stub graphics and
 // prints the part positions over time.
-// Build: cc -Itests/stubs -Isource tests/door_host.c source/script.c -o build/door_host
+// script.c is there for its table of instruction sizes only; the linker drops the rest of it, so
+// the game_ functions it calls need no stubs (Linux: -Wl,--gc-sections).
+// Build: cc -Itests/stubs -Isource -ffunction-sections -Wl,-dead_strip tests/door_host.c source/script.c -o build/door_host -lm
 // Run:   build/door_host 0   (door file number; needs nitrofiles/door, nitrofiles/sound)
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,17 +41,6 @@ int model_load(Model *m, const char *path)
     return m->header->magic == MODEL_MAGIC;
 }
 #include "../source/door.c"
-void game_aot_on(int n) { (void)n; }
-int game_busy(void) { return 0; }
-void game_show_message(const char *t) { (void)t; }
-int game_message_open(void) { return 0; }
-void game_cut_change(int c) { (void)c; }
-void game_set_player_pos(int32_t x, int32_t y, int32_t z) { (void)x; (void)y; (void)z; }
-void game_set_player_dir(int16_t d) { (void)d; }
-void game_set_box_flag(int b, int f) { (void)b; (void)f; }
-void game_play_sound(int bank, int sound) { (void)bank; (void)sound; }
-void game_spawn_enemy(int s, int t, int v, int x, int y, int z, int d) { (void)s; (void)t; (void)v; (void)x; (void)y; (void)z; (void)d; }
-const char *room_message(const Room *r, int n) { (void)r; (void)n; return NULL; }
 
 int main(int argc, char **argv)
 {

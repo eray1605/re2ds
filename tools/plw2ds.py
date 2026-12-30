@@ -15,7 +15,11 @@ Output out_prefix.bin like model2ds.py (Leon's texture stays model/leon_tex.bin)
 and out_prefix_tex.bin, the patch: u16 page, x, y, width, height, first
 colour, colour count, 0; the colours; width * height indices.
 
-Usage: python3 -I plw2ds.py PL00.PLD PL00W02.PLW work_dir out_prefix
+Another player's model (PL02.PLD ...) works the same way. PL0A and PL0E (Ada) have a trunk that
+bends over several parts: with --skin its corners get the matrices of the executable's tables
+(em2ds.py), and out_prefix_skin.bin lists them.
+
+Usage: python3 -I plw2ds.py PL00.PLD PL00W02.PLW work_dir out_prefix [--skin SLES_009.72]
 """
 import json
 import os
@@ -24,6 +28,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import em2ds  # noqa: E402
 import pld2json  # noqa: E402
 import tim2png  # noqa: E402
 
@@ -54,6 +59,10 @@ def main():
     secs = struct.unpack_from(f"<{count}I", d, dir_off)
     meshes = pld2json.parse_md1(d, secs[2])
     model["meshes"][HAND_BONE] = meshes[0]
+    if "--skin" in sys.argv:
+        exe = open(sys.argv[sys.argv.index("--skin") + 1], "rb").read()
+        tables = em2ds.SKINS_ADA if "PL0E" in os.path.basename(pld).upper() else em2ds.SKINS_0A
+        em2ds.write_skin(out, em2ds.skin_exe(exe, tables, model["meshes"][0]))
     json.dump(model, open(base + ".json", "w"))
     subprocess.run([sys.executable, "-I", os.path.join(tools, "model2ds.py"), base + ".json", pld, out],
                    check=True, stdout=subprocess.DEVNULL)

@@ -31,8 +31,18 @@ void *sound_bank_load(const char *path)
     return bank;
 }
 
+// What each channel plays of which bank, and until when: a bank freed under a sound (the room's
+// enemies still moaning behind the door) would let it run on into the next file's bytes
+static struct { const void *bank; u64 end; } fx_from[16];
+
 void sound_bank_free(void *bank)
 {
+    for (int ch = 0; bank && ch < 16; ch++)
+        if (fx_from[ch].bank == bank) {
+            if (tickGetCount() < fx_from[ch].end)
+                soundKill(ch);
+            fx_from[ch].bank = NULL;
+        }
     free(bank);
 }
 
@@ -84,22 +94,37 @@ int sound_channel_for(int voice, int frames)
     return best;
 }
 
+// The options menu: the effects' volume (0x800de0f0; 0 = none is played) and mono. The voice clips
+// (XA on the PS1) keep their volume.
+static int se_volume = 100, mono;
+void sound_settings(int percent, int one_channel)
+{
+    se_volume = percent;
+    mono = one_channel;
+}
+
 int sound_channel(int voice) { return sound_channel_for(voice, 60); }
 
 int sound_play(const void *bank, int note, int volume, int pan)
 {
     const SoundEntry *e = find(bank, note);
-    if (!e || e->size < 4 || !e->rate)
+    if (!e || e->size < 4 || !e->rate || !se_volume)
         return -1;
+    volume = (volume > 127 ? 127 : volume < 0 ? 0 : volume) * se_volume / 100;
+    if (mono)
+        pan = 64;
     int eight = ((const SoundBankHeader *)bank)->reserved == 1;
     unsigned words = (e->size & ~3u) / 4;
     int frames = (int)((uint64_t)words * 4 / (eight ? 1 : 2) * 60 / e->rate) + 2;
     int ch = sound_channel_for(0, frames);
-    soundPreparePcm((unsigned)ch | SOUND_START, (unsigned)(volume > 127 ? 127 : volume < 0 ? 0 : volume) << 4,
+    soundPreparePcm((unsigned)ch | SOUND_START, (unsigned)volume << 4,
                     (unsigned)(pan > 127 ? 127 : pan < 0 ? 0 : pan), soundTimerFromHz(e->rate), SoundMode_OneShot,
                     eight ? SoundFmt_Pcm8 : SoundFmt_Pcm16, (const uint8_t *)bank + e->offset, 0, words);
+    u64 end = tickGetCount() + (u64)(words * 4 / (eight ? 1 : 2)) * TICK_FREQ / e->rate + ticksFromHz(60);
+    fx_from[ch].bank = bank;
+    fx_from[ch].end = end;
     if (ch >= FX_FIRST)
-        fx_end[ch] = tickGetCount() + (u64)(words * 4 / (eight ? 1 : 2)) * TICK_FREQ / e->rate + ticksFromHz(60);
+        fx_end[ch] = end;
     return ch;
 }
 

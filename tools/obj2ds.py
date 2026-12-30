@@ -82,7 +82,8 @@ def main():
     for tim_off, row in keys:
         tim = tim2png.parse_tim(d, tim_off)
         x0, y0, x1, y1 = textures[(tim_off, row)]
-        w, h = pow2(x1 - x0 + 1), pow2(y1 - y0 + 1)
+        # (the clouds of room 612 are 64 texels wide and name the 65th, which would double them)
+        w, h = 64 if x1 - x0 == 64 else pow2(x1 - x0 + 1), pow2(y1 - y0 + 1)
         pal_row = max(0, min(len(tim["palettes"]) - 1, row - tim["clut"][1]))
         pal = list(tim["palettes"][pal_row]) + [0] * 256
         idx = tim2png.tim_indices(tim)
@@ -92,7 +93,7 @@ def main():
                 sx, sy = x0 + x, y0 + y
                 if sx < tim["width"] and sy < tim["height"]:
                     pix[y * w + x] = idx[sy * tim["width"] + sx]
-        tex_blobs.append((w, h, x0, y0, struct.pack("<256H", *[c | 0x8000 if c else 0 for c in pal[:256]]) + pix))
+        tex_blobs.append((w, h, x0, y0, struct.pack("<256H", *pal[:256]) + pix))
 
     lists = []
     for tim_off, faces in models:

@@ -70,6 +70,12 @@ int main(int argc, char **argv)
         return 1;
     }
     int stage = atoi(argv[1]), room = (int)strtol(argv[2], NULL, 16), secs = argc > 3 ? atoi(argv[3]) : 60;
+    // main() calls it at boot, before anything plays: a command to the sound hardware then hung the game
+    music_settings(100, 0);
+    if (vol_msgs || kills || plays) {
+        printf("WRONG: the settings at boot sent %d sound commands\n", vol_msgs + kills + plays);
+        return 1;
+    }
     music_room(stage, room);
     printf("main %d (state %d), sub %d (states %d %d)\n", current_main, players[0].state, current_sub,
            players[1].state, players[2].state);

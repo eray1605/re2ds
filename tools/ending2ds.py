@@ -18,6 +18,10 @@ Output (out_dir):
                         0..30 (the table's, at their places; the ones the DS
                         does not show are empty), then the glyphs 0..9 and ':'
                         (11, at 0, 0); then u16 x[10], y[10] of the numbers.
+  reward.bin            the same with the texts of the reward screen (18-20 the
+                        weapons, 21, 23, 24), colours of its own, no pictures
+  survivor.bin          ... with the two texts that end an extra mode (0, 1)
+  hint.bin              ... with the two on Brad's special key (27, 28; over pic3)
   All in DS pixels: the PS1 screen scaled by 4 / 5.
 
 Usage: python3 -I ending2ds.py ENDING.BIN DATA_DIR out_dir
@@ -40,6 +44,10 @@ PIC_COLOURS = 223
 TEXT_FIRST, TEXT_COLOURS = 224, 32
 # the texts the DS shows: rank letters 4-8, scenario names 9-12, the results' labels 13-17
 SHOWN = set(range(4, 18))
+# the reward screen: the weapons SMG, rocket launcher, gatling gun, "less points", YOUR REWARD, CHECK ITEM BOX!!
+REWARD = {18, 19, 20, 21, 23, 24}
+SURVIVOR = {0, 1}
+HINT = {27, 28}
 DIGITS = [23 + d for d in range(10)] + [36]
 
 
@@ -135,6 +143,33 @@ def quantise_picture(rgb):
     return palette, indices
 
 
+def write_texts(path, ending, end00, strings, shown):
+    sprites = []
+    for k in range(31):
+        flags, _, _, s, x, y = struct.unpack_from("<BBBBhh", ending, TEXTS - BASE + 12 * k)
+        if k in shown and s < len(strings):
+            sprites.append((x * 4 // 5, y * 4 // 5, shrink(render(ending, end00, strings[s]))))
+        else:
+            sprites.append((0, 0, []))
+    for g in DIGITS:
+        sprites.append((0, 0, shrink(render(ending, end00, [g])) if shown is SHOWN else []))
+    pal = palette_of([img for _, _, img in sprites])
+    cache = {}
+    out = bytearray(struct.pack("<I", TEXT_MAGIC))
+    out += struct.pack("<32H", *[(r >> 3) | (g >> 3) << 5 | (b >> 3) << 10 for r, g, b in pal]
+                       + [0] * (32 - len(pal)))
+    out += struct.pack("<H", len(sprites))
+    for x, y, img in sprites:
+        h, w = len(img), len(img[0]) if img else 0
+        out += struct.pack("<hhHH", x, y, w, h)
+        for row in img:
+            out += bytes(0 if c is None else TEXT_FIRST + nearest(pal, c, cache) for c in row)
+    out += struct.pack("<10H", *[v * 4 // 5 for v in struct.unpack_from("<10H", ending, NUM_X - BASE)])
+    out += struct.pack("<10H", *[v * 4 // 5 for v in struct.unpack_from("<10H", ending, NUM_Y - BASE)])
+    open(path, "wb").write(out)
+    return len(sprites), len(pal)
+
+
 def main():
     ending_path, data_dir, out_dir = sys.argv[1:4]
     os.makedirs(out_dir, exist_ok=True)
@@ -151,29 +186,10 @@ def main():
             cur.append(ending[p])
         p += 1
 
-    sprites = []
-    for k in range(31):
-        flags, _, _, s, x, y = struct.unpack_from("<BBBBhh", ending, TEXTS - BASE + 12 * k)
-        if k in SHOWN and s < len(strings):
-            sprites.append((x * 4 // 5, y * 4 // 5, shrink(render(ending, end00, strings[s]))))
-        else:
-            sprites.append((0, 0, []))
-    for g in DIGITS:
-        sprites.append((0, 0, shrink(render(ending, end00, [g]))))
-    pal = palette_of([img for _, _, img in sprites])
-    cache = {}
-    out = bytearray(struct.pack("<I", TEXT_MAGIC))
-    out += struct.pack("<32H", *[(r >> 3) | (g >> 3) << 5 | (b >> 3) << 10 for r, g, b in pal]
-                       + [0] * (32 - len(pal)))
-    out += struct.pack("<H", len(sprites))
-    for x, y, img in sprites:
-        h, w = len(img), len(img[0]) if img else 0
-        out += struct.pack("<hhHH", x, y, w, h)
-        for row in img:
-            out += bytes(0 if c is None else TEXT_FIRST + nearest(pal, c, cache) for c in row)
-    out += struct.pack("<10H", *[v * 4 // 5 for v in struct.unpack_from("<10H", ending, NUM_X - BASE)])
-    out += struct.pack("<10H", *[v * 4 // 5 for v in struct.unpack_from("<10H", ending, NUM_Y - BASE)])
-    open(os.path.join(out_dir, "text.bin"), "wb").write(out)
+    count, colours = write_texts(os.path.join(out_dir, "text.bin"), ending, end00, strings, SHOWN)
+    write_texts(os.path.join(out_dir, "reward.bin"), ending, end00, strings, REWARD)
+    write_texts(os.path.join(out_dir, "survivor.bin"), ending, end00, strings, SURVIVOR)
+    write_texts(os.path.join(out_dir, "hint.bin"), ending, end00, strings, HINT)
 
     for n in range(5):
         d = open(os.path.join(data_dir, f"END1{n}.TIM"), "rb").read()
@@ -183,7 +199,7 @@ def main():
         palette, indices = quantise_picture(bytes(rgb))
         with open(os.path.join(out_dir, f"pic{n}.bin"), "wb") as f:
             f.write(struct.pack("<I256H", BG_MAGIC, *palette) + lz77(indices))
-    print(f"{out_dir}: text.bin ({len(sprites)} sprites, {len(pal)} colours), pic0..4.bin")
+    print(f"{out_dir}: text.bin ({count} sprites, {colours} colours), reward.bin, survivor.bin, hint.bin, pic0..4.bin")
 
 
 if __name__ == "__main__":

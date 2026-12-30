@@ -42,11 +42,11 @@ enum {
     OP_FOR = 13, OP_NEXT = 14, OP_WHILE = 15, OP_EWHILE = 16, OP_DO = 17, OP_EDWHILE = 18,
     OP_SWITCH = 19, OP_CASE = 20, OP_DEFAULT = 21, OP_ESWITCH = 22, OP_GOTO = 23, OP_GOSUB = 24,
     OP_RETURN = 25, OP_BREAK = 26, OP_WORK_COPY = 29, OP_CK = 33, OP_SET = 34, OP_CMP = 35, OP_SAVE = 36,
-    OP_COPY = 37, OP_CALC = 38, OP_CALC2 = 39, OP_SCE_RND = 40, OP_CUT_CHG = 41, OP_CUT_OLD = 42,
+    OP_COPY = 37, OP_CALC = 38, OP_CALC2 = 39, OP_SCE_RND = 40, OP_CUT_CHG = 41, OP_SCR_MOVE = 109, OP_CUT_OLD = 42,
     OP_MESSAGE_ON = 43, OP_AOT_SET = 44, OP_OBJ_MODEL_SET = 45, OP_FLR_SET = 56, OP_SCE_ESPR_ON = 58, OP_SCE_ESPR_KILL = 76, OP_WORK_SET = 46, OP_SPEED_SET = 47, OP_ADD_SPEED = 48, OP_ADD_ASPEED = 49, OP_POS_SET = 50, OP_DIR_SET = 51,
     OP_MEMBER_SET = 52, OP_MEMBER_SET2 = 53, OP_SE_ON = 54, OP_SCA_ID_SET = 55, OP_DIR_CK = 57, OP_SCE_EM_SET = 68, OP_DOOR_AOT_SET = 59, OP_CUT_AUTO = 60, OP_MEMBER_COPY = 61, OP_MEMBER_CMP = 62,
     OP_AOT_RESET = 70, OP_AOT_ON = 71, OP_CUT_REPLACE = 75, OP_ITEM_AOT_SET = 78,
-    OP_SCE_TRG_CK = 80, OP_SCE_BGM_CONTROL = 81, OP_KEEP_ITEM_CK = 94, OP_SCE_ITEM_LOST = 98, OP_SCE_ITEM_GET = 118, OP_AOT_SET_4P = 103, OP_DOOR_AOT_SET_4P = 104,
+    OP_SCE_TRG_CK = 80, OP_SCE_BGM_CONTROL = 81, OP_KEEP_ITEM_CK = 94, OP_SCE_ITEM_LOST = 98, OP_SCE_ITEM_GET = 118, OP_LINES_BEGIN = 119, OP_LINE = 120, OP_LINES_END = 121, OP_AOT_SET_4P = 103, OP_DOOR_AOT_SET_4P = 104,
     OP_ITEM_AOT_SET_4P = 105, OP_PLC_MOTION = 63, OP_PLC_DEST = 64, OP_PLC_RET = 66, OP_PLC_FLG = 67, OP_PLC_ROT = 88,
     OP_PLC_CNT = 91, OP_PLC_STOP = 102, OP_XA_ON = 89, OP_XA_VOL = 95, OP_BGM_SCALE = 128,
     OP_SPLC_RET = 112, OP_SPLC_SCE = 113, OP_MIRROR_SET = 115, OP_MOVIE_ON = 111, OP_SCE_BGMTBL_SET = 87,
@@ -58,6 +58,7 @@ enum {
     OP_LIGHT_KIDO_CAM_SET = 126, OP_LIGHT_COLOR_CAM_SET = 127, OP_SCE_PARTS_BOMB = 122,
     OP_SCE_PARTS_DOWN = 123,
     OP_SCE_AMMO_CMP = 129, OP_PLC_HEAL = 131, OP_POISON_CK = 134, OP_POISON_CLR = 135, OP_SCE_ITEM_LOST2 = 136,
+    OP_PARTNER_HEAL = 137,
 };
 
 enum { B_IF, B_FOR, B_WHILE, B_DO, B_DOCOND, B_SWITCH };
@@ -119,7 +120,7 @@ typedef struct {
 
 Aot aots[NUM_AOTS];
 int script_threads_running;
-int script_stage;
+int script_stage, script_room;
 int script_unknown_ops;
 int script_unknown_at = -1;   // diagnostics: op << 16 | pc of the last one
 
@@ -129,8 +130,8 @@ static uint8_t flags[NUM_FLAG_ARRAYS][32];
 static int16_t vars[NUM_VARS];
 static void script_rnd(void);
 static uint8_t cam_map[32];
-static uint8_t cam_auto = 1;
-static uint8_t old_cam;
+#define FLAG_CUT_HELD 1, 0x17   // no automatic cuts (0x800c77d4 & 0x100): cut_chg, scenes of the enemies
+static uint8_t old_cam;         // the camera before the last cut of a script (0x800d0811): cut_old
 InvSlot inventory[INV_SLOTS];
 int inventory_equipped = -1;
 
@@ -164,46 +165,266 @@ void flag_set(int array, int bit, int value)
 }
 
 int cut_replace(int cam) { return cam >= 0 && cam < 32 ? cam_map[cam] : cam; }
-int cut_auto_enabled(void) { return cam_auto; }
+int cut_auto_enabled(void) { return !flag_get(FLAG_CUT_HELD); }
+
+// The PS1 keeps the number (0x800cc2a8): the status screen sets it to 10 when it opens with the
+// flag set (0x80063fc4), whoever is played.
+int inventory_slots(void) { return flag_get(SIDE_PACK) ? INV_SLOTS : INV_PLAIN; }
 
 int inventory_has(int item)
 {
-    for (int i = 0; i < INV_SLOTS; i++)
+    for (int i = 0; i < inventory_slots(); i++)
         if (inventory[i].item && inventory[i].item == item)
             return 1;
     return 0;
 }
 
-// Ammunition (ids 0x14-0x1D) and ink ribbons stack; everything else takes a slot.
-static int stacks(int item) { return item >= 0x14 && item <= 0x1E; }
+// Ammunition, ink ribbons and small keys stack (0x8006d380, 0x8006b884); everything else takes a slot.
+static int stacks(int item) { return item >= 0x14 && item <= 0x1F; }
+
+int item_large(int item) { return item >= 0x0E && item <= 0x13; } // 0x80064a80
+
+int item_max(int item) // table 0x800a1dec
+{
+    static const uint8_t most[0x20] = {
+        0, 1, 18, 13, 18, 8, 8, 5, 7, 250, 250, 250, 18, 6, 100, 100,
+        100, 4, 100, 100, 250, 250, 250, 100, 250, 250, 250, 100, 100, 240, 250, 250,
+    };
+    return item >= 0 && item < 0x20 ? most[item] : 1;
+}
+
+int inventory_half(int slot)
+{
+    if (slot < 0 || slot >= INV_SLOTS || !item_large(inventory[slot].item))
+        return 0;
+    int before = 0;
+    while (slot - before > 0 && inventory[slot - before - 1].item == inventory[slot].item)
+        before++;
+    return before & 1 ? 2 : 1;
+}
+
+int inventory_left(int slot) { return inventory_half(slot) == 2 ? slot - 1 : slot; }
+
+int inventory_free(void)
+{
+    int n = 0;
+    for (int i = 0; i < inventory_slots(); i++)
+        n += !inventory[i].item;
+    return n;
+}
+
+void inventory_close_gaps(void) // FUN_80064bf0
+{
+    int to = 0, in_hand = -1;
+    for (int i = 0; i < INV_SLOTS; i++) {
+        if (!inventory[i].item)
+            continue;
+        if (i == inventory_equipped)
+            in_hand = to;
+        inventory[to++] = inventory[i];
+    }
+    memset(inventory + to, 0, (size_t)(INV_SLOTS - to) * sizeof(InvSlot));
+    inventory_equipped = in_hand;
+}
+
+// the new item (0x80064fb8): a large weapon into the first two slots, the others move up
+static int put_new(int item, int amount)
+{
+    int free = inventory_free();
+    if (free < (item_large(item) ? 2 : 1))
+        return 0;
+    inventory_close_gaps();
+    InvSlot s = { (uint8_t)item, (uint8_t)amount };
+    if (item_large(item)) {
+        memmove(inventory + 2, inventory, (INV_SLOTS - 2) * sizeof(InvSlot));
+        inventory[0] = inventory[1] = s;
+        if (inventory_equipped >= 0)
+            inventory_equipped += 2;
+    } else {
+        inventory[inventory_slots() - free] = s;
+    }
+    return 1;
+}
+
+// a stack that takes all of it (0x8006d380), -1 if there is none
+static int stack_for(int item, int amount)
+{
+    for (int i = 0; stacks(item) && i < inventory_slots(); i++)
+        if (inventory[i].item == item && inventory[i].count + amount <= item_max(item))
+            return i;
+    return -1;
+}
 
 int inventory_add(int item, int amount)
 {
-    if (stacks(item))
-        for (int i = 0; i < INV_SLOTS; i++)
-            if (inventory[i].item == item) {
-                inventory[i].count += amount;
-                return 1;
-            }
-    for (int i = 0; i < INV_SLOTS; i++)
-        if (!inventory[i].item) {
-            inventory[i].item = item;
-            inventory[i].count = amount;
-            return 1;
-        }
-    return 0; // full
+    int i = stack_for(item, amount);
+    if (i < 0)
+        return put_new(item, amount);
+    inventory[i].count += amount;
+    return 1;
+}
+
+void inventory_clear(int slot)
+{
+    slot = inventory_left(slot);
+    if (inventory_half(slot))
+        inventory[slot + 1].item = 0;
+    inventory[slot].item = 0;
+    inventory_close_gaps();
 }
 
 void inventory_remove(int item)
 {
-    for (int i = 0; i < INV_SLOTS; i++)
-        if (inventory[i].item == item) {
-            inventory[i].item = 0;
-            inventory[i].count = 0;
-            if (inventory_equipped == i)
-                inventory_equipped = -1;
+    for (int i = 0; i < inventory_slots(); i++)
+        if (item && inventory[i].item == item) {
+            inventory_clear(i);
             return;
         }
+}
+
+void inventory_use_one(int item)
+{
+    for (int i = 0; i < inventory_slots(); i++)
+        if (item && inventory[i].item == item) {
+            if (inventory[i].count > 1)
+                inventory[i].count--;
+            else
+                inventory_clear(i);
+            return;
+        }
+}
+
+int inventory_exchange(int slot, InvSlot *box) // FUN_8006b884
+{
+    slot = inventory_left(slot);
+    InvSlot mine = inventory[slot], its = *box;
+    if (stacks(its.item) && its.item == mine.item) { // filled up; a full one: the counts change places
+        int most = item_max(its.item), sum = mine.count + its.count;
+        if (mine.count == most) {
+            inventory[slot].count = its.count;
+            box->count = (uint8_t)most;
+        } else {
+            inventory[slot].count = (uint8_t)(sum > most ? most : sum);
+            box->count = (uint8_t)(sum > most ? sum - most : 0);
+        }
+        if (!box->count)
+            box->item = 0;
+        return 1;
+    }
+    if (!mine.item) {
+        int stack = stack_for(its.item, its.count);
+        if (stack >= 0) {
+            inventory[stack].count += its.count;
+            box->item = box->count = 0;
+            return 1;
+        }
+    }
+    if (item_large(its.item) == item_large(mine.item) && mine.item && its.item) { // in its place
+        if (inventory_equipped == slot)
+            inventory_equipped = -1;
+        inventory[slot] = its;
+        if (item_large(its.item))
+            inventory[slot + 1] = its;
+    } else {
+        // its place counts as free: one slot, or a large weapon's two
+        int room = inventory_free() + (!mine.item ? 0 : item_large(mine.item) ? 2 : 1);
+        if (its.item && room < (item_large(its.item) ? 2 : 1))
+            return 0;
+        inventory_clear(slot);
+        if (its.item)
+            put_new(its.item, its.count);
+    }
+    *box = mine;
+    return 1;
+}
+
+int inventory_tidy(InvSlot rest[INV_SLOTS])
+{
+    InvSlot had[INV_SLOTS];
+    int n = 0, over = 0, in_hand = inventory_equipped, held = 0;
+    if (in_hand >= 0)
+        in_hand = inventory_left(in_hand);
+    for (int i = 0; i < INV_SLOTS; i++) {
+        if (!inventory[i].item)
+            continue;
+        if (i == in_hand)
+            held = inventory[i].item; // weapons are there once
+        had[n++] = inventory[i];
+        if (item_large(inventory[i].item) && i + 1 < INV_SLOTS && inventory[i + 1].item == inventory[i].item)
+            i++;
+    }
+    memset(inventory, 0, sizeof(inventory));
+    inventory_equipped = -1;
+    for (int large = 0; large < 2; large++) // the large ones last: they go in front, or have no room
+        for (int i = 0; i < n; i++) {
+            int k = large ? n - 1 - i : i;
+            if (item_large(had[k].item) == large && !put_new(had[k].item, had[k].count))
+                rest[over++] = had[k];
+        }
+    for (int i = 0; held && i < INV_SLOTS; i++)
+        if (inventory[i].item == held) {
+            inventory_equipped = i;
+            break;
+        }
+    return over;
+}
+
+// ------------------------------------------------------------ who is played
+PlayerStash player_stash;
+
+static void inventory_for_player(int type)
+{
+    if (type == PLAYER_ADA || type == PLAYER_SHERRY) {
+        static const InvSlot ada[] = { { 0x03, 13 }, { 0x14, 45 }, { 0x23, 1 } }, sherry[] = { { 0x23, 1 } }; // 0x800a139c
+        if (!flag_get(ITEMS_PUT_ASIDE)) { // the PS1 does not ask: no room goes from one to the other
+            memcpy(player_stash.items, inventory, sizeof(player_stash.items));
+            memcpy(player_stash.more, inventory + INV_PLAIN, sizeof(player_stash.more));
+            player_stash.equipped = (int8_t)inventory_equipped;
+        }
+        flag_set(ITEMS_PUT_ASIDE, 1);
+        memset(inventory, 0, sizeof(inventory));
+        if (type == PLAYER_ADA)
+            memcpy(inventory, ada, sizeof(ada));
+        else
+            memcpy(inventory, sherry, sizeof(sherry));
+        inventory_equipped = type == PLAYER_ADA ? 0 : -1;
+    } else if (flag_get(ITEMS_PUT_ASIDE)) {
+        memcpy(inventory, player_stash.items, sizeof(player_stash.items));
+        memcpy(inventory + INV_PLAIN, player_stash.more, sizeof(player_stash.more));
+        inventory_equipped = player_stash.equipped;
+        flag_set(ITEMS_PUT_ASIDE, 0);
+    }
+}
+
+static int player_type_wanted(void) // with the clothes chosen in room 208
+{
+    int type = script_get_var(VAR_PLAYER_TYPE);
+    if (type >= 12)
+        return type;
+    if (type & 1)
+        return flag_get(0x1D, 6) ? 9 : type;
+    return flag_get(0x1D, 0x0F) ? 10 : flag_get(0x1D, 5) ? 8 : type;
+}
+
+int script_player_change(int from, int16_t *hp, uint8_t *poison)
+{
+    int to = script_get_var(VAR_PLAYER_TYPE) == from ? from : player_type_wanted();
+    script_set_var(VAR_PLAYER_TYPE, to);
+    if (to == from)
+        return to;
+    inventory_for_player(to);
+    if (to == PLAYER_ADA || to == PLAYER_SHERRY) {
+        if (from != PLAYER_ADA && from != PLAYER_SHERRY) {
+            player_stash.hp = *hp;
+            player_stash.poison = *poison;
+        }
+        *hp = 200; // the type's most (obj+0x162)
+        *poison = 0;
+    } else if (from == PLAYER_ADA || from == PLAYER_SHERRY) {
+        *hp = player_stash.hp;
+        *poison = player_stash.poison;
+    }
+    return to;
 }
 
 // ------------------------------------------------------------ save games
@@ -223,6 +444,7 @@ void script_state_reset(void)
 {
     memset(flags, 0, sizeof(flags));
     memset(vars, 0, sizeof(vars));
+    vars[VAR_ROOM_OLD] = vars[VAR_CUT_OLD] = -1; // FUN_8002b9f8
 }
 
 void inventory_reset(void)
@@ -296,7 +518,7 @@ static void op_aot(const uint8_t *ins)
         break;
     }
     // the PS1 skips items already taken (and the model lying there)
-    if (a->type == SCE_ITEM && flag_get(FLAGS_ITEM_PICKED, a->data[4] | a->data[5] << 8)) {
+    if (a->type == SCE_ITEM && flag_get(flags_item_picked(), a->data[4] | a->data[5] << 8)) {
         a->active = 0;
         game_object_hide(a->data[6]);
     }
@@ -313,10 +535,27 @@ static void op_aot_reset(const uint8_t *ins)
     memcpy(a->data, ins + 4, 6);
 }
 
+#ifdef SCRIPT_WARN
+#include <stdio.h>
+void script_warn(int what, int a, int b)
+{
+    static const char *const texts[4] = { "opcode %02x skipped", "work type %d: member %02x unknown (or nobody there)",
+                                          "work type %d: member %02x set, cannot be read back", "sound bank %d is silent" };
+    static uint8_t seen[4][256 * 8 / 8]; // a bit per what, a (8 bits, 3 with a member) and b
+    int k = what == 1 || what == 2 ? (a & 7) << 8 | (b & 0xFF) : a & 0xFF;
+    if (seen[what][k >> 3] >> (k & 7) & 1)
+        return;
+    seen[what][k >> 3] |= 1 << (k & 7);
+    fprintf(stderr, "script, room %d%02X: ", vars[VAR_STAGE] + 1, vars[VAR_ROOM] & 0xFF);
+    fprintf(stderr, texts[what], a, b);
+    fputc('\n', stderr);
+}
+#endif
+
 // ------------------------------------------------------------ work object
 // The object work_set selected: 1 = Leon, 2 = the partner, 3 = enemy, 4 = room object.
 // Members 0x0B-0x0D position, 0x0F facing (RE2 units).
-static int work_member(const Thread *t, int member, int *value)
+static int work_member_get(const Thread *t, int member, int *value)
 {
     switch (t->work_type) {
     case 1: return game_player_member(member, value);
@@ -327,6 +566,14 @@ static int work_member(const Thread *t, int member, int *value)
     return 0;
 }
 
+static int work_member(const Thread *t, int member, int *value)
+{
+    int known = work_member_get(t, member, value);
+    if (!known)
+        script_warn(1, t->work_type, member);
+    return known;
+}
+
 static int character_member(int k, int member, int *value)
 {
     return k == 0 ? game_player_member(member, value)
@@ -335,6 +582,11 @@ static int character_member(int k, int member, int *value)
 
 static void work_member_set(const Thread *t, int member, int value)
 {
+#ifdef SCRIPT_WARN
+    int old; // cannot be read back: mostly not kept either (or nobody there)
+    if (!work_member_get(t, member, &old))
+        script_warn(2, t->work_type, member);
+#endif
     switch (t->work_type) {
     case 1: game_player_member_set(member, value); break;
     case 2: game_enemy_member_set(PARTNER_SLOT, member, value); break;
@@ -388,22 +640,22 @@ static Block *push_block(Thread *t, int type, int start, int end)
     return b;
 }
 
-// Leave every block whose range no longer contains pc. Returns 1 if a do
-// loop's conditions passed and the thread jumped back (= end of an iteration).
-static int unwind(Thread *t)
+// Leave every block whose range no longer contains pc; a do loop whose conditions passed jumps
+// back. No loop yields by itself (0x800503a4, 0x8005045c return 1 = go on): the scripts have an
+// evt_next in each.
+static void unwind(Thread *t)
 {
     int base = call_base(t);
     while (t->nblocks > base) {
         Block *b = &t->blocks[t->nblocks - 1];
         if (t->pc >= b->start && t->pc < b->end)
-            return 0;
+            return;
         t->nblocks--;
         if (b->type == B_DOCOND && t->pc == b->end) {
             t->pc = b->loop;
-            return 1;
+            return;
         }
     }
-    return 0;
 }
 
 // A condition failed: leave the innermost if / while / do-condition.
@@ -464,6 +716,13 @@ static int16_t calc(int16_t a, int op, int16_t b)
 
 static int16_t *var(int n) { return &vars[n < NUM_VARS ? n : 0]; }
 
+static void script_cut(int cam) // 0x80050e1c
+{
+    int from = vars[VAR_CUT];
+    game_cut_change(cam);
+    old_cam = (uint8_t)from;
+}
+
 // Runs one thread until it yields or ends.
 static void run_thread(Thread *t)
 {
@@ -477,8 +736,7 @@ static void run_thread(Thread *t)
         return;
     }
     for (int budget = BUDGET; budget > 0 && t->active; budget--) {
-        if (unwind(t))
-            return; // do loop iteration done
+        unwind(t);
         if (t->code_size && t->pc >= t->code_size) { // ran off the block (room 10F's init
             t->active = 0;                          // jumps to its end): as evt_end
             return;
@@ -534,12 +792,13 @@ static void run_thread(Thread *t)
             next = t->pc + ru16(ins + 2);
             break;
         case OP_SLEEP:
-            t->sleep = ru16(ins + 2);
+            t->sleep = ru16(ins + 2); // yields n times (0x8004ffbc), this one counted
+            if (t->sleep)
+                t->sleep--;
             t->pc = next;
             return;
-        case OP_WSLEEP:
-            t->pc = next;
-            return;
+        case OP_WSLEEP: // 0x80050024: goes straight on to wsleeping
+            break;
         case OP_WSLEEPING: // scd_op_0c: yields until the voice clip has ended
             if (!game_voice_playing())
                 t->pc = next;
@@ -586,10 +845,8 @@ static void run_thread(Thread *t)
             push_block(t, B_WHILE, t->pc, next + ru16(ins + 2));
             break;
         case OP_EWHILE:
-            if (t->nblocks > call_base(t) && t->blocks[t->nblocks - 1].type == B_WHILE) {
-                t->pc = t->blocks[--t->nblocks].start; // re-check the conditions next tick
-                return;
-            }
+            if (t->nblocks > call_base(t) && t->blocks[t->nblocks - 1].type == B_WHILE)
+                next = t->blocks[--t->nblocks].start; // the conditions again
             break;
         case OP_DO:
             push_block(t, B_DO, t->pc, next + ru16(ins + 2));
@@ -744,7 +1001,7 @@ static void run_thread(Thread *t)
             break;
         case OP_WEAPON_CHG: { // scd_op_5a (0x800543e4): the weapon in hand, 0 = none
             inventory_equipped = -1;
-            for (int i = 0; ins[1] && i < INV_SLOTS; i++)
+            for (int i = 0; ins[1] && i < inventory_slots(); i++)
                 if (inventory[i].item == ins[1]) {
                     inventory_equipped = i;
                     break;
@@ -757,7 +1014,7 @@ static void run_thread(Thread *t)
             break;
         }
         case OP_SCE_ITEM_LOST2: // scd_op_88 (0x80054340): item, count taken off it; gone at 0
-            for (int i = 0; i < INV_SLOTS; i++)
+            for (int i = 0; i < inventory_slots(); i++)
                 if (inventory[i].item && inventory[i].item == ins[1]) {
                     if (inventory[i].count > ins[2])
                         inventory[i].count -= ins[2];
@@ -769,6 +1026,9 @@ static void run_thread(Thread *t)
         case OP_PLC_HEAL: // scd_op_83 (0x80054e6c): full health, the poison gone
             game_player_heal(0, 0x7FFF);
             break;
+        case OP_PARTNER_HEAL: // scd_op_89 (0x80054b90, room 410): the partner's HP, the kept
+            game_partner_hp(200); // one (0x800cc780) and her maximum to 200
+            break;
         case OP_POISON_CK: // scd_op_86 (0x80054fd8): poisoned?
             cond = game_player_poisoned();
             break;
@@ -776,22 +1036,31 @@ static void run_thread(Thread *t)
             game_player_cure();
             break;
 
-        case OP_CUT_CHG: // scd_op_29: also stops the automatic cuts until cut_auto 1
-            cam_auto = 0;
-            game_cut_change(ins[1] & 0x7F);
+        case OP_CUT_CHG: // scd_op_29: also stops the automatic cuts until cut_auto 1 or cut_old
+            flag_set(FLAG_CUT_HELD, 1);
+            script_cut(ins[1] & 0x7F);
             break;
-        case OP_CUT_OLD:
-            game_cut_change(old_cam);
+        case OP_SCR_MOVE:
+            game_background_scroll(rd16(ins + 2));
+            break;
+        case OP_CUT_OLD: // scd_op_2a (0x80050db4): back, and the automatic cuts go on
+            flag_set(FLAG_CUT_HELD, 0);
+            script_cut(old_cam);
             break;
         case OP_SCE_RND: // scd_op_28
             script_rnd();
             break;
         case OP_CUT_AUTO:
-            cam_auto = ins[1];
+            flag_set(FLAG_CUT_HELD, !ins[1]);
             break;
-        case OP_CUT_REPLACE:
-            if (ins[1] < 32)
-                cam_map[ins[1]] = ins[2];
+        case OP_CUT_REPLACE: // scd_op_4b (0x80050ec8): the two numbers change places in the zone table,
+                             // on top of what was changed before (119 puts it back with 04 02)
+            for (int c = 0; c < 32; c++) {
+                if (cam_map[c] == ins[1])
+                    cam_map[c] = ins[2];
+                else if (cam_map[c] == ins[2])
+                    cam_map[c] = ins[1];
+            }
             break;
         case OP_CUT_BE_SET: // scd_op_61: camera, n-th zone from its first, on
             game_cut_be_set(ins[1], ins[2], ins[3]);
@@ -833,15 +1102,13 @@ static void run_thread(Thread *t)
             break;
         case OP_SCE_ESPR3D_ON: // scd_op_54: id, sub, object it follows (0: none),
                                // u16 parameter, s16 x y z, s16 vector[3], s16 dir
-            if (!ins[4])
-                game_espr3d_on(ins);
+            game_espr3d_on(ins);
             break;
         case OP_SCE_ESPR_ON2: // scd_op_64: as sce_espr_on, byte 1 its number
             game_espr_on2(ins, 0);
             break;
         case OP_SCE_ESPR3D_ON2: // scd_op_75
-            if (!ins[4])
-                game_espr_on2(ins, 1);
+            game_espr_on2(ins, 1);
             break;
         case OP_SCE_ESPR_TASK: // scd_op_82: owner kind, index (6: every effect)
             game_espr_task(ins[1], ins[2]);
@@ -849,8 +1116,8 @@ static void run_thread(Thread *t)
         case OP_SCE_ESPR_KILL2: // scd_op_65: the number
             game_espr_kill2(ins[1]);
             break;
-        case OP_SCE_ESPR_KILL: // scd_op_4c: id, type, object
-            game_espr_kill(ins[1], ins[2]);
+        case OP_SCE_ESPR_KILL: // scd_op_4c: id, type, owner kind, index
+            game_espr_kill(ins[1], ins[2], ins[3], ins[4]);
             break;
         case OP_WORK_SET:
             t->work_type = ins[1];
@@ -932,7 +1199,7 @@ static void run_thread(Thread *t)
                                   ru16(ins + 8), rd16(ins + 10), rd16(ins + 12));
             break;
         case OP_SE_ON: // bank, s16 sound (low byte = number), position source, offset
-            game_play_sound(ins[1], rd16(ins + 2) & 0xFF);
+            game_se_on(ins);
             break;
         case OP_SCE_BGM_CONTROL: // id, operation, type, left, right
             game_bgm_control(ins[1], ins[2], ins[3], ins[4], ins[5]);
@@ -949,6 +1216,8 @@ static void run_thread(Thread *t)
             break;
         case OP_AOT_ON: // scd_op_47: calls the AOT's handler (0x8009f490 by type)
             game_aot_on(ins[1]);
+            if (ins[1] < NUM_AOTS && aots[ins[1]].type == SCE_DOOR)
+                break; // only noted (0x8004de90): the thread goes on, the room changes after this tick
             t->pc = next;
             return; // the PS1 runs the handler's program before the thread goes on
         case OP_SCA_ID_SET:
@@ -994,19 +1263,28 @@ static void run_thread(Thread *t)
         case OP_LIGHT_COLOR_CAM_SET: // scd_op_7f: camera, light, r, g, b
             light_colour(ins[1], ins[2], ins + 3);
             break;
-        case OP_SCE_PARTS_BOMB: // scd_op_7a: pad, part, RGB, s16 x 5 (the work object's part bursts)
+        case OP_SCE_PARTS_BOMB: // scd_op_7a (the work object's part bursts)
             if (t->work_type == 3 || t->work_type == 2)
-                game_enemy_part_fx(t->work_type == 2 ? 0xFF : t->work_index, ins[2], 0);
+                game_enemy_part_fx(t->work_type == 2 ? 0xFF : t->work_index, ins, 0);
             break;
-        case OP_SCE_PARTS_DOWN: // scd_op_7b: part, s16 x 3, u8, s16 x 3 (... drops off)
+        case OP_SCE_PARTS_DOWN: // scd_op_7b (... drops off)
             if (t->work_type == 3 || t->work_type == 2)
-                game_enemy_part_fx(t->work_type == 2 ? 0xFF : t->work_index, ins[1], 1);
+                game_enemy_part_fx(t->work_type == 2 ? 0xFF : t->work_index, ins, 1);
             break;
         case OP_PLC_NECK: // scd_op_41: mode, s16 x y z, speed y, speed z (the work object's head)
             game_neck_set(t->work_type, t->work_index, ins);
             break;
         case OP_SCE_SHAKE_ON: // scd_op_5c: s8 x, s8 y - the picture's offset
             game_shake((int8_t)ins[1], (int8_t)ins[2]);
+            break;
+        case OP_LINES_BEGIN: // scd_op_77: layer (1: before all), u16 depth
+            game_lines_begin();
+            break;
+        case OP_LINE: // scd_op_78: picture row (work_copy writes it), s16 x, s16 y (0 in all rooms)
+            game_line(ins[1], rd16(ins + 2));
+            break;
+        case OP_LINES_END: // scd_op_79
+            game_lines_end();
             break;
         case OP_SUPER_SET: // pad, parent, part, s16 place x y z, s16 turn x y z
             if (t->work_type == 4) {
@@ -1029,8 +1307,12 @@ static void run_thread(Thread *t)
                 game_object_super_reset(t->work_index, dir);
             }
             break;
+        case 0x00: case 0x08: case 0x14: case 0x16: case 0x1C: case 0x20: // nop, endif, case, eswitch
+        case 0x5D: case 0x6C: // mizu_div_set, rbj_reset: nothing to do on the DS (engine-notes.md)
+            break;
         default:
-            break; // not implemented yet: skipped
+            script_warn(0, op, 0); // not implemented yet: skipped
+            break;
         }
 
         t->pc = next;
@@ -1050,15 +1332,8 @@ static void script_rnd(void)
     vars[VAR_RND] = (int16_t)rnd_seed;
 }
 
-// Every frame the PS1 (FUN_8004fbdc from the main loop) draws a random
-// number and starts the main script's function 1 afresh in thread 0, before
-// the threads run: the rooms' checks that go on all the time - room 101 stops
-// its fight music there once the four zombies' kill flags are set.
-void script_tick(void)
+static void run_threads(void) // FUN_8004fc5c
 {
-    script_rnd();
-    if (cur_room && cur_room->exec_script)
-        start_thread(0, cur_room->exec_script, cur_room->header->size_exec, 1);
     script_threads_running = 0;
     for (int i = 0; i < NUM_THREADS; i++) {
         if (threads[i].active) {
@@ -1071,6 +1346,18 @@ void script_tick(void)
     vars[VAR_AOT_FRONT] = vars[VAR_AOT_HERE] = vars[VAR_ITEM_USED] = -1;
 }
 
+// Every frame the PS1 (FUN_8004fbdc from the main loop) draws a random
+// number and starts the main script's function 1 afresh in thread 0, before
+// the threads run: the rooms' checks that go on all the time - room 101 stops
+// its fight music there once the four zombies' kill flags are set.
+void script_tick(void)
+{
+    script_rnd();
+    if (cur_room && cur_room->exec_script)
+        start_thread(0, cur_room->exec_script, cur_room->header->size_exec, 1);
+    run_threads();
+}
+
 // The PS1 clears flag array 10 (its first 128 bits) with the variables; here
 // it is cleared just before the AOT check that sets it again, so that the
 // status screen, opened between two frames, still sees this frame's.
@@ -1080,16 +1367,18 @@ void script_aot_frame_reset(void)
 }
 
 void script_set_var(int n, int value) { *var(n) = (int16_t)value; }
+int script_get_var(int n) { return *var(n); }
 
 void script_camera_changed(int previous, int cam)
 {
-    old_cam = previous;
+    vars[VAR_CUT_OLD] = previous;
     vars[VAR_CUT] = cam;
 }
 
 void script_room_enter(const Room *room)
 {
     cur_room = room;
+    script_rnd();
     vars[VAR_AOT_FRONT] = vars[VAR_AOT_HERE] = vars[VAR_ITEM_USED] = -1; // FUN_8004fb28
     memset(flags[FLAGS_ITEM_USABLE], 0, 16);
     for (int c = 0; c < MASK_CAMERAS; c++) // FUN_8004f5a0: 256 bytes from 0x800cc524
@@ -1098,7 +1387,12 @@ void script_room_enter(const Room *room)
     memset(threads, 0, sizeof(threads));
     for (int i = 0; i < 32; i++)
         cam_map[i] = i;
-    cam_auto = 1;
+    // The room start (0x80046660) clears 1:0x0c-0x1f (the held camera, the bars, the shaking), the
+    // door before it group 2 (0x80025274): some scenes end in a door with both still set (601, 607)
+    for (int i = 0x0C; i < 0x20; i++)
+        flag_set(1, i, 0);
+    for (int i = 0; i < 0x20; i++)
+        flag_set(2, i, 0);
     script_unknown_ops = 0;
 
     // init script: run function 0 to completion
@@ -1118,8 +1412,8 @@ void script_room_enter(const Room *room)
 
     // Doors the converter found in the scripts but that were not set (the init
     // script stopped early at an unsupported opcode): add them so every room
-    // stays reachable.
-    for (int i = 0; i < room->header->num_doors; i++) {
+    // stays reachable. Not in the extra modes: there the scripts leave out all but the way (307, 21B).
+    for (int i = 0; !flag_get(FLAG_EXTRA_MODE) && i < room->header->num_doors; i++) {
         const RoomDoor *d = &room->doors[i];
         if (d->aot >= NUM_AOTS || aots[d->aot].active)
             continue;
@@ -1142,4 +1436,8 @@ void script_room_enter(const Room *room)
         p[15] = d->key_id;
         p[16] = d->key_type;
     }
+
+    // All threads once before the first picture (0x8004fba4): most rooms put their enemies, objects
+    // and effects there in the main script's function 0, a few choose the camera
+    run_threads();
 }

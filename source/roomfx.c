@@ -2,34 +2,54 @@
 #include <nds.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "assets.h"
 #include "roomfx.h"
+#include "script.h"
 
-#define ROOMFX_MAGIC 0x31455252  // "RRE1"
+#define ROOMFX_MAGIC 0x32455252  // "RRE2"
 #define MAX_EFFECTS 8
 #define MAX_PALETTES 4
-#define MAX_INSTANCES 48        // room 101 throws 38 glass shards at once
-#define WORLD_PER_TEXEL 20        // as effect.c
+#define MAX_INSTANCES 96        // as the PS1 (0x800d0838, 124 bytes each)
+// The PS1 draws a texel size * scale / 4096 * 16 units wide (0x8007339c: size
+// * the camera's distance / (16 * depth) on the screen)
+#define WORLD_PER_TEXEL 16
 #define TOWARD_CAMERA 300
-#define TEX_BUDGET (64 * 1024)    // texture memory for the room's effects (enemies need theirs)
+#define TEX_BUDGET (96 * 1024)    // texture memory for the room's effects (enemies need theirs; only rooms
+                                  // 108, 109 and 601 can use more than 64 KB)
+#define FX_POLY_ID 40             // .. 59: the DS does not blend translucent polygons of one id with each other
 // The core effects use two texture pages (CORE01.TIM halves): they share
 // them, so at most 64 KB, uploaded when first used
 
 typedef struct {
     uint8_t id, palettes, frames, sprites, subs, log2;
-    uint16_t pad;
+    uint16_t tpage;               // bits 5-6: how its semi-transparent parts blend
     uint32_t offset;
 } EffectEntry;
 
 typedef struct { uint8_t sprite, count, time, size; } Frame; // time 255: go to frame <sprite>, 0: end
 typedef struct { uint8_t u, v; int8_t x, y; } Sprite;
-typedef struct { uint8_t first, flags; uint16_t scale, speed, pad; } Sub; // see tools/resp2ds.py
-#define SUB_MIRRORED 1
-#define SUB_REPEATS 2
-#define SUB_FALLS 4                // glass shards: thrown along the direction, fall, vanish on the floor
-#define THROWN 8                   // instance flag: roomfx_throw (casings), lies a while after landing
+// One step of a part's program (24 bytes, as on the disc)
+typedef struct {
+    uint8_t a, b;                 // the handlers: a before all are moved, b after its place is known
+    uint8_t p2, p3;               // for them (mostly: the first frame, a time)
+    uint16_t sx, sy;              // scale, 4096 = 1
+    int8_t ax, ay, az;            // added to the speed each tick
+    uint8_t next;                 // steps on at the change (or a handler)
+    int16_t vx, vy, vz;           // speed
+    uint16_t w18, w20, w22;       // for the handlers (mostly: flags, texture page bits, a range)
+} Record;
+#define FX_ANIMATED 0x0001
+#define FX_MOVED 0x0002
+#define FX_TURNED 0x0200          // a flat quad with its own angles, not facing the camera
+#define FX_OWN_WAY 0x0400         // moves along its owner's axes, not along its direction
+#define FX_FOLLOWS 0x0800         // stays with its owner (FUN_8001d278)
+#define FX_BLENDED 0x1000
+#define FX_SHOWN 0x2000
+#define FX_AGAIN 0x4000
+#define FX_ON 0x8000
 #define LIE_TICKS 60
 #define GRAVITY 6                  // as effect.c
 // A thrown casing moves by its movement entry (FUN_8001d070: the speed
@@ -57,26 +77,43 @@ typedef struct {
     const uint16_t *palette;      // palettes x 16 colours
     const Frame *frames;
     const Sprite *sprites;
-    const Sub *subs;
+    const uint16_t *subs;         // the table of the sub effects
     const uint8_t *texels;
     int tex;                      // GL name, 0 = not uploaded
     int pal[MAX_PALETTES];        // palette holders (glAssignColorTable)
     uint8_t failed;
+    uint8_t strength[MAX_PALETTES]; // glow(): the palette's brightest colour, 31 = full
     int8_t owner;                 // core effect whose texture (the same page) this one uses, -1 = own
 } Effect;
 
 typedef struct {
-    uint8_t active, effect, type, frame, timer, flags, row, first;
-    uint8_t id;
+    Record rec;                   // a copy: the handlers change it
+    const Record *program;
+    uint8_t steps, step;
+    uint8_t active, thrown;       // thrown: roomfx_throw (casings), lies a while after landing
+    uint8_t effect, id, type, row;
+    uint8_t lender;               // the effect whose palettes row counts in (palette_row)
+    uint8_t frame, timer;
+    uint8_t parent;               // the first part's instance + 1: the others end with it
+    uint8_t state;                // +0x1b, for the handlers
+    uint8_t held;                 // the engine moves it (roomfx_set_pos)
     uint8_t handle;               // sce_espr_on2's number for sce_espr_kill2, 0 none
     uint8_t scripted;             // started by sce_espr_on: owner below
     int8_t owner_kind, owner_index; // its bytes 4 / 5 (0x80052db4: the world, Leon, ...)
-    int32_t x, y, z;
-    int32_t vx, vy, vz;           // falling sprites
-    int32_t floor;                // thrown: lands here
+    uint16_t flags;               // FX_...
+    uint16_t size, tpage;
+    int16_t dir;                  // RE2 units
+    int16_t time, bounce;         // +0x42, +0x4a, for the handlers
+    int16_t turn[3];              // FX_TURNED: angles in the owner's frame (RE2 units)
+    int32_t local[3], moved[3];   // the place in the owner's frame, and how far it has moved
+    int32_t floor;                // under it when it was started; thrown: lands here
+    int16_t m[3][3];              // the owner's axes (4096 = 1) and place
+    int32_t t[3];
+    int32_t x, y, z;              // in the room
+    int32_t px, py, pz;           // a tick ago
+    int32_t vx, vy, vz;           // thrown
     uint8_t lying;                // thrown: ticks left on the floor
     uint8_t sound;                // thrown: weapon sound on each floor contact
-    int32_t scale;                // 4096 = 1
 } Instance;
 
 // effects[0 .. num_effects) are the room's, then the core ones (CORE00.ESP)
@@ -103,44 +140,98 @@ static int parse(uint8_t *blob, uint32_t size, Effect *out, int max)
         p += f->e->frames * 4;
         f->sprites = (const Sprite *)p;
         p += f->e->sprites * 4;
-        f->subs = (const Sub *)p;
-        p += f->e->subs * sizeof(Sub);
-        p += (4 - ((p - (blob + f->e->offset)) & 3)) & 3;
+        f->subs = (const uint16_t *)p;
+        for (int k = f->e->subs ? f->e->subs - 1 : -1; k >= 0; k = -1) { // the texels follow the last one
+            p += f->subs[k] * 4;
+            int parts = *(const uint16_t *)p;
+            for (p += 4; parts > 0; parts--)
+                p += 4 + *(const uint16_t *)p * sizeof(Record);
+        }
         f->texels = p;
     }
     DC_FlushRange(blob, size);
     return n;
 }
-static Instance inst[MAX_INSTANCES];
-static uint8_t next_handle;      // the number the next instance gets (roomfx_on2)
-static uint8_t next_scripted;
-static int8_t next_kind, next_index; // the owner the next one gets (sce_espr_on)
 
-void roomfx_load(int stage, int room)
+static int brightest(uint16_t c)
 {
-    uint32_t size;
-    if (!core_data) {
-        core_data = asset_load("nitro:/effect/core_fx.bin", &size);
-        num_core = parse(core_data, size, effects + MAX_EFFECTS, MAX_EFFECTS);
-        for (int i = MAX_EFFECTS; i < MAX_EFFECTS + num_core; i++) { // the same page: one texture
-            Effect *f = &effects[i];
-            for (int j = MAX_EFFECTS; j < i && f->owner < 0; j++)
-                if (effects[j].owner < 0 && effects[j].e->log2 == f->e->log2 &&
-                    !memcmp(effects[j].texels, f->texels, 128 << f->e->log2))
-                    f->owner = j;
+    int r = c & 31, g = c >> 5 & 31, b = c >> 10 & 31;
+    return r > g ? (r > b ? r : b) : (g > b ? g : b);
+}
+
+// Most effects are only added to (or subtracted from) the picture on the PS1: what is nearly black
+// in them is not to be seen. The DS blends by an alpha, which made boxes of it. So an effect that
+// is never drawn another way loses its darkest colours and gets a dim palette brightened, to be
+// drawn with less alpha. Effects that share a page (group) keep what one of them needs.
+#define GLOW_CUT 7                // of 31
+static int glows(const Effect *f)
+{
+    int blended = 0;
+    for (int s = 0; s < f->e->subs; s++) {
+        const uint8_t *p = (const uint8_t *)f->subs + f->subs[s] * 4;
+        int parts = *(const uint16_t *)p;
+        for (p += 4; parts > 0; parts--) {
+            int steps = *(const uint16_t *)p;
+            const Record *r = (const Record *)(p + 4);
+            for (int k = 0; k < steps; k++) {
+                if ((r[k].w18 & (FX_ON | FX_SHOWN)) != (FX_ON | FX_SHOWN) || r[k].b == 0x44 || r[k].a == 0x08)
+                    continue;     // (0x08 has angles there)
+                if (!(r[k].w18 & FX_BLENDED) || !((f->e->tpage | r[k].w20) >> 5 & 3))
+                    return 0;
+                blended = 1;
+            }
+            p += 4 + steps * sizeof(Record);
         }
     }
-    for (int i = MAX_EFFECTS; i < MAX_EFFECTS + num_core; i++) { // textures again per room
-        Effect *f = &effects[i];
-        if (f->tex && f->owner < 0)
-            glDeleteTextures(1, &f->tex);
-        for (int r = 0; r < MAX_PALETTES; r++)
-            if (f->pal[r])
-                glDeleteTextures(1, &f->pal[r]);
-        f->tex = 0;
-        f->failed = 0;
-        memset(f->pal, 0, sizeof(f->pal));
+    return blended;
+}
+
+static void glow(Effect *group, int count, int first)
+{
+    int level[16] = { 0 };
+    const uint8_t *texels = group[first].texels;
+    int bytes = 128 << group[first].e->log2;
+    for (int i = first; i < count; i++) {
+        Effect *f = &group[i];
+        int rows = f->e->palettes < MAX_PALETTES ? f->e->palettes : MAX_PALETTES;
+        if (i != first && f->owner != first)
+            continue;
+        int on = glows(f);
+        for (int r = 0; r < rows; r++) {
+            uint16_t *pal = (uint16_t *)f->palette + 16 * r;
+            int most = 0;
+            for (int c = 1; c < 16; c++)
+                most = brightest(pal[c]) > most ? brightest(pal[c]) : most;
+            f->strength[r] = on && most ? (uint8_t)most : 31;
+            for (int c = 1; c < 16 && most; c++) {
+                int l = on ? brightest(pal[c]) * 31 / most : 31;
+                level[c] = l > level[c] ? l : level[c];
+                if (on)
+                    pal[c] = (uint16_t)((pal[c] & 0x8000) | (pal[c] & 31) * 31 / most |
+                                        ((pal[c] >> 5 & 31) * 31 / most) << 5 | ((pal[c] >> 10 & 31) * 31 / most) << 10);
+            }
+        }
     }
+    int cut = 0;
+    for (int c = 1; c < 16; c++)
+        cut |= (level[c] < GLOW_CUT) << c;
+    if (!cut)
+        return;
+    uint8_t *t = (uint8_t *)texels;
+    for (int k = 0; k < bytes; k++) {
+        if (cut >> (t[k] & 15) & 1)
+            t[k] &= 0xF0;
+        if (cut >> (t[k] >> 4) & 1)
+            t[k] &= 0x0F;
+    }
+    DC_FlushRange(t, bytes);
+}
+
+static Instance inst[MAX_INSTANCES];
+static uint8_t next_handle;      // the number the next instance gets (roomfx_on2)
+
+void roomfx_unload(void)
+{
     for (int i = 0; i < num_effects; i++) {
         if (effects[i].tex)
             glDeleteTextures(1, &effects[i].tex);
@@ -153,11 +244,55 @@ void roomfx_load(int stage, int room)
     num_effects = tex_used = 0;
     asset_free(data);
     data = NULL;
+}
+
+// 270 KB that stay: read before the first room, or they lie in the middle of the heap for good
+void roomfx_init(void)
+{
+    uint32_t size;
+    if (core_data)
+        return;
+    core_data = asset_load("nitro:/effect/core_fx.bin", &size);
+    num_core = parse(core_data, size, effects + MAX_EFFECTS, MAX_EFFECTS);
+    for (int i = MAX_EFFECTS; i < MAX_EFFECTS + num_core; i++) { // the same page: one texture
+        Effect *f = &effects[i];
+        for (int j = MAX_EFFECTS; j < i && f->owner < 0; j++)
+            if (effects[j].owner < 0 && effects[j].e->log2 == f->e->log2 &&
+                !memcmp(effects[j].texels, f->texels, 128 << f->e->log2))
+                f->owner = j;
+    }
+    for (int i = MAX_EFFECTS; i < MAX_EFFECTS + num_core; i++)
+        if (effects[i].owner < 0)
+            glow(effects, MAX_EFFECTS + num_core, i);
+    if (num_core)
+        DC_FlushRange(core_data, size); // the palettes
+}
+
+void roomfx_load(int stage, int room)
+{
+    uint32_t size;
+    roomfx_init(); // (unless main did)
+    for (int i = MAX_EFFECTS; i < MAX_EFFECTS + num_core; i++) { // textures again per room
+        Effect *f = &effects[i];
+        if (f->tex && f->owner < 0)
+            glDeleteTextures(1, &f->tex);
+        for (int r = 0; r < MAX_PALETTES; r++)
+            if (f->pal[r])
+                glDeleteTextures(1, &f->pal[r]);
+        f->tex = 0;
+        f->failed = 0;
+        memset(f->pal, 0, sizeof(f->pal));
+    }
+    roomfx_unload();
 
     char path[48];
     snprintf(path, sizeof(path), "nitro:/room/room%d%02x0_esp.bin", stage, room);
     data = asset_load(path, &size);
     num_effects = parse(data, size, effects, MAX_EFFECTS);
+    for (int i = 0; i < num_effects; i++)
+        glow(effects, i + 1, i);
+    if (num_effects)
+        DC_FlushRange(data, size);
     if (!num_effects && data) {
         asset_free(data);
         data = NULL;
@@ -218,46 +353,188 @@ static Effect *find(int id)
     return NULL;
 }
 
+// The palette row of an instance. The PS1 keeps the palettes of all effects below each other in VRAM
+// (the room's by slot from (288, 480), 0x8001b724; the core ones as TEX_PAL.TIM has them, at
+// (272, 480)), so a row past an effect's own is one of another effect: the dust under a thrown
+// Leon (4, row 10) has effect 0's third, 503's 0x15 with row 5 the third of 0x16.
+static void palette_row(Instance *n, int row)
+{
+    static const uint8_t core_row[8] = { 8, 12, 14, 0, 0, 4, 17, 18 }; // CLUT row - 480 by id (CORE00.ESP)
+    int own = n->effect, to = own, at = row;
+    if (own >= MAX_EFFECTS) {
+        int y = effects[own].e->id < 8 ? core_row[effects[own].e->id] + row : row;
+        for (int i = MAX_EFFECTS; i < MAX_EFFECTS + num_core && at >= effects[to].e->palettes; i++)
+            if (effects[i].e->id < 8 && y >= core_row[effects[i].e->id] &&
+                y < core_row[effects[i].e->id] + effects[i].e->palettes) {
+                to = i;
+                at = y - core_row[effects[i].e->id];
+            }
+    } else {
+        while (to < num_effects && at >= effects[to].e->palettes)
+            at -= effects[to++].e->palettes;
+    }
+    if ((own < MAX_EFFECTS && to >= num_effects) || at >= MAX_PALETTES || at >= effects[to].e->palettes ||
+        (to != own && !upload(&effects[to])))
+        to = own, at = 0;
+    n->lender = (uint8_t)to;
+    n->row = (uint8_t)at;
+}
+
 static int16_t rd16(const uint8_t *p) { return (int16_t)(p[0] | p[1] << 8); }
+
+static int rnd(void) { return rand() & 0xFF; } // 0x80015988 gives 0..255
+
+static int shown(const Instance *n) { return n->active && (n->flags & (FX_ON | FX_SHOWN)) == (FX_ON | FX_SHOWN); }
+
+static void set_frame(Instance *n, int frame)
+{
+    const Effect *f = &effects[n->effect];
+    n->frame = frame < f->e->frames ? frame : 0;
+    n->timer = f->frames[n->frame].time;
+}
+
+static int owner_point(const Instance *n, int32_t x, int32_t y, int32_t z, int32_t out[3])
+{
+    const int32_t local[3] = { x, y, z };
+    return game_effect_place(n->owner_kind, n->owner_index, local, out);
+}
+
+// The owner's matrix as it is now; 0: it is not in the room (the last one stays)
+static int owner_matrix(Instance *n)
+{
+    int32_t t[3], p[3];
+    if (!owner_point(n, 0, 0, 0, t))
+        return 0;
+    for (int k = 0; k < 3; k++) {
+        owner_point(n, k == 0 ? 4096 : 0, k == 1 ? 4096 : 0, k == 2 ? 4096 : 0, p);
+        for (int j = 0; j < 3; j++)
+            n->m[j][k] = (int16_t)(p[j] - t[j]);
+    }
+    memcpy(n->t, t, sizeof(t));
+    return 1;
+}
+
+static void placed(const Instance *n, const int32_t v[3], int32_t out[3])
+{
+    for (int j = 0; j < 3; j++)
+        out[j] = n->t[j] + ((n->m[j][0] * v[0] + n->m[j][1] * v[1] + n->m[j][2] * v[2]) >> 12);
+}
+
+// Its place in the room (FUN_8001d278): the start in the owner's frame; what it has moved since is
+// turned by its direction about the room's up, or (FX_OWN_WAY, and every flat quad) by the owner
+static void place(Instance *n)
+{
+    if ((n->flags & FX_FOLLOWS) && n->owner_kind) {
+        // the parts of one effect ask for the same matrix one after another
+        const Instance *o = n->parent ? &inst[n->parent - 1] : NULL;
+        if (o && o->active && (o->flags & FX_FOLLOWS) && o->owner_kind == n->owner_kind &&
+            o->owner_index == n->owner_index) {
+            memcpy(n->m, o->m, sizeof(n->m));
+            memcpy(n->t, o->t, sizeof(n->t));
+        } else {
+            owner_matrix(n);
+        }
+    }
+    n->px = n->x;
+    n->py = n->y;
+    n->pz = n->z;
+    int32_t v[3] = { n->local[0], n->local[1], n->local[2] }, p[3];
+    int own = n->flags & (FX_OWN_WAY | FX_TURNED);
+    for (int k = 0; k < 3 && own; k++)
+        v[k] += n->moved[k];
+    placed(n, v, p);
+    if (!own) {
+        int32_t c = cosLerp((int16_t)(n->dir * 8)), s = sinLerp((int16_t)(n->dir * 8));
+        p[0] += (c * n->moved[0] + s * n->moved[2]) >> 12;
+        p[1] += n->moved[1];
+        p[2] += (-s * n->moved[0] + c * n->moved[2]) >> 12;
+    }
+    n->x = p[0];
+    n->y = p[1];
+    n->z = p[2];
+}
+
+// FUN_8001b8fc: every part of a sub effect in an instance of its own, taken from the end. local is
+// in the owner's frame (0x80052db4: 0 the world), size 4096 = 1. Returns the first part.
+static Instance *fx_start(int id, int type, int kind, int index, const int32_t local[3], int size, int dir_re2, int held)
+{
+    Effect *f = find(id);
+    if (!f || !f->e->subs || !upload(f))
+        return NULL;
+    int sub = type & 7, slot = MAX_INSTANCES;
+    if (sub >= f->e->subs)
+        sub = 0;
+    const uint8_t *p = (const uint8_t *)f->subs + f->subs[sub] * 4;
+    int parts = *(const uint16_t *)p;
+    p += 4;
+    if (held) // the engine moves one sprite: the first part that is to be seen
+        for (; parts > 1; parts--) {
+            const Record *r = (const Record *)(p + 4);
+            int seen = 0;
+            for (int k = 0; k < *(const uint16_t *)p; k++)
+                seen |= r[k].w18 & FX_SHOWN;
+            if (seen)
+                break;
+            p += 4 + *(const uint16_t *)p * sizeof(Record);
+        }
+    Instance *first = NULL;
+    for (int part = 0; part < (held ? 1 : parts); part++) {
+        while (--slot >= 0 && inst[slot].active)
+            ;
+        if (slot < 0)
+            break;
+        Instance *n = &inst[slot];
+        memset(n, 0, sizeof(*n));
+        n->steps = (uint8_t)*(const uint16_t *)p;
+        n->program = (const Record *)(p + 4);
+        p += 4 + n->steps * sizeof(Record);
+        n->rec = n->program[0];
+        n->active = 1;
+        n->flags = FX_ON | FX_SHOWN | FX_ANIMATED | FX_MOVED;
+        n->effect = (uint8_t)(f - effects);
+        n->id = (uint8_t)id;
+        n->type = (uint8_t)type;
+        palette_row(n, (uint8_t)type >> 3);
+        n->tpage = f->e->tpage;
+        n->size = (uint16_t)size;
+        n->dir = (int16_t)dir_re2;
+        n->time = 1;
+        n->held = (uint8_t)held;
+        n->handle = next_handle;
+        n->owner_kind = (int8_t)kind;
+        n->owner_index = (int8_t)index;
+        memcpy(n->local, local, sizeof(n->local));
+        set_frame(n, 0);
+        if (first) {
+            n->parent = (uint8_t)(first - inst + 1);
+            memcpy(n->m, first->m, sizeof(n->m));
+            memcpy(n->t, first->t, sizeof(n->t));
+        } else if (!owner_matrix(n)) {
+            n->active = 0;
+            return NULL;
+        }
+        int32_t at[3];
+        placed(n, n->local, at);
+        n->x = n->px = at[0];
+        n->y = n->py = at[1];
+        n->z = n->pz = at[2];
+        if (!first)
+            first = n;
+    }
+    return first;
+}
+
+static int fx_size(int size) { return size ? (size * 64 > 0xFFFF ? 0xFFFF : size * 64) : 4096; }
 
 void roomfx_spawn(int id, int type, int32_t x, int32_t y, int32_t z, int size, int dir_re2)
 {
-    Effect *f = find(id);
-    if (!f || !upload(f))
-        return;
-    int sub = type & 7;
-    if (sub >= f->e->subs)
-        sub = 0;
-    for (int i = 0; i < MAX_INSTANCES; i++) {
-        Instance *n = &inst[i];
-        if (n->active)
-            continue;
-        memset(n, 0, sizeof(*n));
-        n->active = 1;
-        n->handle = next_handle;
-        n->scripted = next_scripted;
-        n->owner_kind = next_kind;
-        n->owner_index = next_index;
-        n->id = id;
-        n->effect = f - effects;
-        n->type = type;
-        n->row = type >> 3;
-        n->first = f->e->subs ? f->subs[sub].first : 0;
-        n->flags = f->e->subs ? f->subs[sub].flags : 0;
-        n->frame = n->first;
-        n->timer = f->frames[n->frame].time;
-        n->x = x;
-        n->y = y;
-        n->z = z;
-        if (n->flags & SUB_FALLS) { // speed along the direction (RE2 units; facing (cos, -sin))
-            int speed = f->subs[sub].speed / 4, a = dir_re2 * 8;
-            n->vx = (speed * cosLerp(a)) >> 12;
-            n->vz = -((speed * sinLerp(a)) >> 12);
-        }
-        int sub_scale = f->e->subs && f->subs[sub].scale ? f->subs[sub].scale : 4096;
-        n->scale = (size ? size * 64 : 4096) * sub_scale / 4096;
-        return;
-    }
+    const int32_t at[3] = { x, y, z };
+    fx_start(id, type, 0, 0, at, fx_size(size), dir_re2, 0);
+}
+
+void roomfx_spawn_owned(int id, int type, int kind, int index, const int32_t local[3], int size, int dir_re2)
+{
+    fx_start(id, type, kind, index, local, fx_size(size), dir_re2, 0);
 }
 
 void roomfx_throw(int id, int first, int row, int32_t x, int32_t y, int32_t z, int32_t vx, int32_t vy, int32_t vz,
@@ -276,9 +553,10 @@ void roomfx_throw(int id, int first, int row, int32_t x, int32_t y, int32_t z, i
         n->id = id;
         n->effect = f - effects;
         n->type = row << 3;
-        n->row = row;
-        n->first = n->frame = first;
-        n->flags = THROWN;
+        palette_row(n, row);
+        n->frame = first;
+        n->thrown = 1;
+        n->flags = FX_ON | FX_SHOWN;
         n->sound = sound;
         n->timer = f->frames[first].time;
         n->x = x;
@@ -288,32 +566,52 @@ void roomfx_throw(int id, int first, int row, int32_t x, int32_t y, int32_t z, i
         n->vy = vy;
         n->vz = vz;
         n->floor = floor_y;
-        n->scale = scale;
+        n->size = scale;
+        n->rec.sx = n->rec.sy = 4096;
         return;
     }
 }
 
-// sce_espr3d_on: the same layout up to the position, the direction at +20
-void roomfx_3d_on(const uint8_t *ins)
+// The axes of a turned quad (0x80072f34): RotMatrix of its angles, Rx * Ry *
+// Rz, in the owner's frame.
+static void turn_axes(const Instance *n, float out[2][3])
 {
-    next_scripted = 1;
-    next_kind = (int8_t)ins[4];
-    next_index = (int8_t)ins[5];
-    roomfx_spawn(ins[2], ins[3], rd16(ins + 8), rd16(ins + 10), rd16(ins + 12), ins[7], rd16(ins + 20));
-    next_scripted = 0;
+    float a = n->turn[0] * (6.2831853f / 4096.0f), cx = cosf(a), sx = sinf(a);
+    a = n->turn[1] * (6.2831853f / 4096.0f);
+    float cy = cosf(a), sy = sinf(a);
+    a = n->turn[2] * (6.2831853f / 4096.0f);
+    float cz = cosf(a), sz = sinf(a);
+    const float axis[2][3] = { { cy * cz, cx * sz + sx * sy * cz, sx * sz - cx * sy * cz },
+                               { -cy * sz, cx * cz - sx * sy * sz, sx * cz + cx * sy * sz } };
+    for (int k = 0; k < 2; k++)
+        for (int j = 0; j < 3; j++)
+            out[k][j] = (n->m[j][0] * axis[k][0] + n->m[j][1] * axis[k][1] + n->m[j][2] * axis[k][2]) / 4096.0f;
 }
 
-void roomfx_on(const uint8_t *ins)
+// sce_espr_on / sce_espr3d_on (scd_op_3a 0x80052920, scd_op_54 0x80052a6c):
+// op, ?, id, sub | row << 3, owner kind, owner index, u16 size (4096 = 1; the
+// fires of room 100: 0x2400..0x4000), s16 x, y, z, then the
+// direction or, 3D, three angles and the direction. The place is in the
+// owner's frame, turned with it (FUN_8001d278): kind 0 the world, 1 Leon, 2 the
+// partner, 3 an enemy, 4 a room object, 0x80 | who << 5 | n the n-th part of a
+// character. No such owner: no effect.
+static void scripted_on(const uint8_t *ins, int is_3d)
 {
-    // op, ?, id, sub | row << 3, object type, object index, u16 parameter,
-    // s16 x, y, z, direction; the parameter's high byte looks like a size
-    // (0x24..0x40 for the fires of room 100)
-    next_scripted = 1;
-    next_kind = (int8_t)ins[4];
-    next_index = (int8_t)ins[5];
-    roomfx_spawn(ins[2], ins[3], rd16(ins + 8), rd16(ins + 10), rd16(ins + 12), ins[7], rd16(ins + 14));
-    next_scripted = 0;
+    const int32_t local[3] = { rd16(ins + 8), rd16(ins + 10), rd16(ins + 12) };
+    Instance *n = fx_start(ins[2], ins[3], (int8_t)ins[4], (int8_t)ins[5], local, (uint16_t)rd16(ins + 6),
+                           rd16(ins + (is_3d ? 20 : 14)), 0);
+    if (!n)
+        return;
+    int me = (int)(n - inst) + 1;
+    for (int i = 0; i < MAX_INSTANCES; i++)
+        if (inst[i].active && (i == me - 1 || inst[i].parent == me))
+            inst[i].scripted = 1;
+    for (int k = 0; k < 3 && is_3d; k++) // the first part's only
+        n->turn[k] = rd16(ins + 14 + 2 * k);
 }
+
+void roomfx_3d_on(const uint8_t *ins) { scripted_on(ins, 1); }
+void roomfx_on(const uint8_t *ins) { scripted_on(ins, 0); }
 
 // sce_espr_task (scd_op_82, 0x80052cac): kind, index - ends every effect the
 // owner (0x80052db4: kind 0 the world, 1 Leon, 2 the partner, 3 an enemy,
@@ -351,23 +649,26 @@ void roomfx_set_pos(int handle, int32_t x, int32_t y, int32_t z)
 {
     for (int i = 0; i < MAX_INSTANCES; i++)
         if (inst[i].active && handle && inst[i].handle == handle) {
-            inst[i].x = x;
-            inst[i].y = y;
-            inst[i].z = z;
+            inst[i].local[0] = inst[i].x = x;
+            inst[i].local[1] = inst[i].y = y;
+            inst[i].local[2] = inst[i].z = z;
         }
 }
 
 void roomfx_spawn_handle(int handle, int id, int type, int32_t x, int32_t y, int32_t z, int size, int dir_re2)
 {
+    const int32_t at[3] = { x, y, z };
     next_handle = handle;
-    roomfx_spawn(id, type, x, y, z, size, dir_re2);
+    fx_start(id, type, 0, 0, at, fx_size(size), dir_re2, 1);
     next_handle = 0;
 }
 
-void roomfx_kill(int id, int type)
+// sce_espr_kill (scd_op_4c 0x80052c00, FUN_8001c8e8): only the owner's
+void roomfx_kill(int id, int type, int kind, int index)
 {
     for (int i = 0; i < MAX_INSTANCES; i++)
-        if (inst[i].active && inst[i].id == id && inst[i].type == type)
+        if (inst[i].active && inst[i].id == id && inst[i].type == type && inst[i].owner_kind == (int8_t)kind &&
+            (!kind || inst[i].owner_index == (int8_t)index))
             inst[i].active = 0;
 }
 
@@ -399,58 +700,589 @@ static int thrown_step(Instance *n)
     return 1;
 }
 
+// ---- the parts' programs: a table of small handlers (0x80095d00) ----
+
+static void fx_end(Instance *n)
+{
+    n->rec.a = n->rec.b = 0;
+    n->flags = 0;
+    n->active = 0;
+}
+
+// on to a later record (FUN_8001d614): this one's flags, first frame and blending, that one's rest
+static void fx_step(Instance *n, int frame)
+{
+    n->flags = n->rec.w18;
+    n->tpage |= n->rec.w20;
+    set_frame(n, frame);
+    n->step += n->rec.next;
+    if (n->step >= n->steps)
+        n->step = n->steps - 1;
+    n->rec = n->program[n->step];
+}
+
+static void fx_step_random(Instance *n) { fx_step(n, n->rec.p2 + rnd() % (n->rec.w22 + 1)); } // FUN_8001d710
+
+// the speeds of these are for a size of 3000
+static void fx_scale_speed(Instance *n)
+{
+    n->rec.ax = (int8_t)(n->rec.ax * n->size / 3000);
+    n->rec.ay = (int8_t)(n->rec.ay * n->size / 3000);
+    n->rec.az = (int8_t)(n->rec.az * n->size / 3000);
+    n->rec.vx = (int16_t)(n->rec.vx * n->size / 3000);
+    n->rec.vy = (int16_t)(n->rec.vy * n->size / 3000);
+    n->rec.vz = (int16_t)(n->rec.vz * n->size / 3000);
+}
+
+static void fx_stop(Instance *n) // it stays where it is and plays its frames to the end
+{
+    n->rec.a = n->rec.b = 0;
+    n->rec.ay = 0;
+    n->rec.vy = 0;
+}
+
+static Instance *fx_child(const Instance *n, int id, int type, int size, int dir) // at n's start, same owner
+{
+    Instance *c = fx_start(id, type, n->owner_kind, n->owner_index, n->local, size, dir, 0);
+    if (c) {
+        c->scripted = n->scripted;
+        c->handle = n->handle;
+    }
+    return c;
+}
+
+static Instance *fx_here(const Instance *n, int id, int type, int size, int dir) // where n is now
+{
+    const int32_t at[3] = { n->x, n->y, n->z };
+    return fx_start(id, type, 0, 0, at, size, dir, 0);
+}
+
+static void fx_splashes(Instance *n, int sub, int percent) // 0x800240dc's: a column of effect 0x1a
+{
+    fx_child(n, 0x1A, (n->type & 0xF8) | sub, n->size * percent / 100, n->dir + rnd() % 30 * 400);
+}
+
+static int under_water(const Instance *n)
+{
+    int32_t level = game_effect_water(n->x, n->z);
+    return level && level < n->y;
+}
+
+static int in_a_box(const Instance *n)
+{
+    int inside;
+    game_effect_floor(n->x, n->y, n->z, &inside);
+    return inside;
+}
+
+static void fx_tick_one(Instance *n);
+
+static void run(Instance *n, int handler)
+{
+    Record *r = &n->rec;
+    int inside;
+    int32_t level;
+    Instance *c;
+    switch (handler) {
+    case 0x01: // the usual first record
+        fx_step(n, r->p2);
+        break;
+    case 0x02:
+        fx_step_random(n);
+        break;
+    case 0x04: // waits
+        if (r->p3)
+            r->p3--;
+        else
+            fx_step(n, r->p2);
+        break;
+    case 0x05: // falls: p2 on the floor, p3 at a wall (0x8001d974)
+        if (under_water(n)) {
+            fx_here(n, 0x1A, 1, n->size, 0);
+            fx_end(n);
+            break;
+        }
+        level = game_effect_floor(n->x, n->y, n->z, &inside);
+        if (level >= n->y && !inside) {
+            n->floor = level;
+            break;
+        }
+        handler = level >= n->y && level == n->floor ? r->p3 : r->p2;
+        if (handler != 0x05)
+            run(n, handler);
+        break;
+    case 0x06: // ends after p2 ticks
+        if (r->p2)
+            r->p2--;
+        else
+            fx_end(n);
+        break;
+    case 0x07: // a shot's flash; its sound is played by the shot itself here
+        n->type += r->p3;
+        fx_step(n, r->p2);
+        break;
+    case 0x08: // a flat flame: a little different each time (0x8001dbe4)
+        fx_step(n, r->p2);
+        r->sx += rnd() % 5 * 0x200;
+        set_frame(n, n->frame + rnd() % 2);
+        n->local[0] += (int8_t)r->p2;
+        n->local[1] += (int8_t)r->p3;
+        n->local[2] += (int8_t)r->next;
+        n->turn[0] = (int16_t)(r->w18 + rnd() % 5 * 3);
+        n->turn[1] = (int16_t)(r->w20 + rnd() % 5 * 3);
+        break;
+    case 0x09:
+        r->sx += 0x100;
+        run(n, 0x14);
+        break;
+    case 0x0A: // a casing: not to be seen yet (0x8001dda8)
+        n->flags = FX_ON | FX_ANIMATED | FX_MOVED;
+        set_frame(n, r->w18 & 0xFF);
+        if (n->type != 6) {
+            r->vz = rnd() % 4 * 5;
+            r->vy -= rnd() % 3 * 10;
+        }
+        break;
+    case 0x0B:
+        fx_step(n, r->p2);
+        fx_scale_speed(n);
+        break;
+    case 0x0C: // blood: another one follows at frame p2, with next only ten in all (0x8001e01c)
+        if (n->frame == r->p2 && (!r->next || n->state < 10)) {
+            if (r->next)
+                n->state++;
+            c = fx_child(n, n->id, n->type, r->next && n->state >= 6 ? n->size * 800 / 1000 : n->size, n->dir);
+            if (c)
+                c->state = n->state;
+        }
+        if (r->next && n->frame > 0x12) {
+            r->ay = 0;
+            n->size = n->size * 980 / 1000;
+        }
+        if (r->next && n->frame > 0x14)
+            r->vy = 0;
+        break;
+    case 0x0D:
+        n->flags = FX_ON | FX_SHOWN | FX_ANIMATED | FX_MOVED;
+        r->a = 0;
+        break;
+    case 0x10: // from here on it falls (0x8001eb0c)
+        n->floor = game_effect_floor(n->x, n->y, n->z, &inside);
+        r->a = r->next;
+        r->b = 0x05;
+        break;
+    case 0x13: // a fire: grows, burns down, is out (0x8001eca4)
+        if (n->state == 3) {
+            if (n->time) {
+                n->time--;
+            } else {
+                n->state = 2;
+                n->time = rnd() % 8 + 30;
+            }
+        } else if (n->state == 0) {
+            fx_end(n);
+        } else if (n->time == 0) {
+            n->time = n->state == 2 ? rnd() % 11 + 90 : 0;
+            n->state--;
+        } else {
+            n->time--;
+            r->sx = r->sx * (n->state == 1 ? 990 : 1009) / 1000;
+            r->sy = r->sy * (n->state == 1 ? 980 : 1002) / 1000;
+        }
+        break;
+    case 0x14:
+        if (in_a_box(n))
+            fx_end(n);
+        break;
+    case 0x15: // drips
+        if (r->p2) {
+            if (!(r->p2 & 1) && n->x + n->y + n->z != 0)
+                fx_here(n, 3, 9, n->size + 0xB00, 0);
+            r->p2--;
+        }
+        break;
+    case 0x17: // the rocket's smoke
+        fx_here(n, 3, 0x0A, 0x1800, 0);
+        break;
+    case 0x18: // the rocket (0x8001f0c4); whom it hits: main.c
+        if (n->x > 32000 || n->x < -32000 || n->z > 32000 || n->z < -32000) {
+            fx_end(n);
+        } else if (in_a_box(n)) { // a step and a third back
+            n->moved[0] -= r->vx + r->vx / 3;
+            n->moved[1] -= r->vy + r->vy / 3;
+            n->moved[2] -= r->vz + r->vz / 3;
+            place(n);
+            run(n, r->p3);
+        }
+        break;
+    case 0x19: // water puts it out
+        if (under_water(n))
+            fx_end(n);
+        break;
+    case 0x1E:
+        fx_step_random(n);
+        n->state = n->type == 4 ? 2 : 3;
+        n->time = n->type == 4 ? rnd() % 8 + 2 : rnd() % 6 * 50 + 700;
+        break;
+    case 0x21: // sparks now and then (0x8001fc58)
+        if (!r->p3) {
+            n->flags = FX_ON | FX_SHOWN | FX_BLENDED | FX_FOLLOWS | FX_ANIMATED | FX_MOVED;
+            r->p3 = rnd() % 30 + 60;
+        } else {
+            r->p3--;
+            if (n->frame == 0x12) {
+                set_frame(n, 0x0B);
+                n->flags = FX_ON;
+            }
+        }
+        break;
+    case 0x22: // a feather swings down (0x8001fd24)
+        if (!r->w18) {
+            if (r->vy < 1)
+                r->w18 = 1;
+        } else if (r->vy < n->bounce) {
+            r->w18 = 0;
+            run(n, 0x24);
+        }
+        break;
+    case 0x23:
+        fx_end(n);
+        break;
+    case 0x24: // to the other side, from where it was a tick ago (0x8001fed0)
+        r->vx = (int16_t)(n->time * (rnd() % 70 + 50));
+        r->vz = (int16_t)(n->time * (rnd() % 50));
+        r->vy = (int16_t)(rnd() % 20 + 40);
+        n->time = -n->time;
+        n->bounce = r->vy * -3 / 10;
+        break;
+    case 0x25: // on the floor
+        r->p2 = r->p3 = 0;
+        r->ax = 0;
+        r->vx = 0;
+        fx_stop(n);
+        set_frame(n, 6);
+        n->flags &= FX_ON | FX_SHOWN | FX_ANIMATED;
+        break;
+    case 0x26:
+        r->ax = 0;
+        r->vx = 0;
+        r->p3 = 0;
+        break;
+    case 0x27: // glass breaks on the floor
+        r->a = 0x54;
+        r->b = 0;
+        fx_here(n, 0x14, 0, n->size, 0);
+        break;
+    case 0x29: // a window's shards, half now, half next
+        fx_child(n, 9, r->p2, 0x800, rnd() << 4);
+        fx_child(n, 9, r->p2 + 1, 0x1000, rnd() << 4);
+        fx_child(n, 9, r->p2 + 2, 0xC00, rnd() << 4);
+        r->a = 0x2A;
+        break;
+    case 0x2A:
+        fx_child(n, 9, r->p2 + 3, 0xC00, rnd() << 4);
+        fx_child(n, 9, r->p2 + 4, 0xA00, rnd() << 4);
+        r->a = 0;
+        break;
+    case 0x2B: // a drop of blood spreads on the floor
+        r->a = r->b = 0;
+        set_frame(n, 30);
+        n->flags &= ~FX_MOVED;
+        break;
+    case 0x2C: // a casing springs up once
+        r->p2 = 0x23;
+        r->vx = r->vx * 60 / 100;
+        r->vy = r->vy * -40 / 100;
+        r->vz = rnd() % 4 * 3;
+        game_casing_sound(r->w18 & 0xFF);
+        break;
+    case 0x2D:
+        r->p3 = 0x23;
+        r->vx = -r->vx;
+        r->vz = rnd() % 4 * 3;
+        game_casing_sound(r->w18 & 0xFF);
+        break;
+    case 0x33: // a splash of vomit
+        fx_here(n, 3, 0x0F, 0x1400, 0);
+        fx_end(n);
+        break;
+    case 0x3A: // a short flame (0x80021bb4)
+        if (n->state == 0) {
+            fx_end(n);
+        } else if (n->time == 0) {
+            n->time = n->state == 2 ? rnd() % 2 + 2 : 0;
+            n->state--;
+        } else {
+            n->time--;
+            r->sx = r->sx * (n->state == 1 ? 880 : 1010) / 1000;
+            r->sy = r->sy * (n->state == 1 ? 800 : 1007) / 1000;
+        }
+        break;
+    case 0x3B:
+        fx_step_random(n);
+        n->state = 2;
+        n->time = rnd() % 4 + 10;
+        break;
+    case 0x41: // now and then, a little different in size (0x80022098)
+        if (!r->p3) {
+            if (n->frame == r->p2) {
+                set_frame(n, r->next);
+                n->flags &= ~(FX_SHOWN | FX_ANIMATED | FX_MOVED);
+                r->p3 = rnd() % 50 + 50;
+            }
+        } else if (--r->p3 == 0) {
+            n->flags |= FX_SHOWN | FX_ANIMATED | FX_MOVED;
+            r->sx = r->sy = n->size - rnd() % 10 * 10;
+        }
+        break;
+    case 0x44: // falling water (0x800223e0): splashes on somebody, in water, on the floor
+        if (n->frame == 10)
+            set_frame(n, 6);
+        if (game_effect_touches(n->x, n->y, n->z, 150)) {
+            set_frame(n, 11);
+            fx_stop(n);
+            r->sy = 0x1000;
+            fx_here(n, 0x1A, 0, n->size + rnd() % 8 * 0x80, n->dir - (rnd() % 10 * 12 - 0x270));
+            fx_here(n, 0x1A, 0, n->size + rnd() % 8 * 0x80, n->dir + rnd() % 10 * 12 + 0xD90);
+            break;
+        }
+        r->sy += 0x78;
+        if (under_water(n)) {
+            set_frame(n, 11);
+            fx_stop(n);
+            r->sy = 0x1000;
+            break;
+        }
+        if (game_effect_floor(n->x, n->y, n->z, &inside) < n->y) {
+            set_frame(n, 8);
+            fx_stop(n);
+        }
+        break;
+    case 0x46: // the flamethrower's flame, shorter where it meets something (0x80022b0c)
+        r->p2--;
+        if (r->p2 == 0)
+            r->ay = -10;
+        if (!r->p3) {
+            int hit = game_flame_hits(n->x, n->y, n->z, n->dir);
+            if (under_water(n)) {
+                n->size = n->size * 65 / 100;
+                fx_here(n, 3, 0x0F, 0x2000, 0);
+            } else if (in_a_box(n)) {
+                n->size = n->size * 70 / 100;
+            } else if (!hit) {
+                break;
+            }
+            r->ax = r->ay = 0;
+            r->vx = 0;
+            r->vy = 20;
+            set_frame(n, 12);
+            r->p2 = 6;
+            r->p3 = 1;
+        } else if (r->p2 == 3) {
+            fx_here(n, 4, 0x0C, 0x2000, 0);
+        }
+        break;
+    case 0x47: // a jet of water that is already running (0x80022e68)
+        fx_step(n, r->p2);
+        for (int age = 2; age < 64; age++) {
+            if (age & 3)
+                continue;
+            c = fx_start(0x1C, 2, 0, 0, n->local, n->size, n->dir, 0);
+            if (!c)
+                break;
+            for (int k = 0; k < age && c->active; k++) {
+                run(c, c->rec.a);
+                fx_tick_one(c);
+                c->rec.w18 = 0;
+            }
+            c->flags = FX_ON | FX_SHOWN | FX_BLENDED | FX_ANIMATED | FX_MOVED;
+            c->rec.w18 = 6;
+            c->rec.a = 0;
+            c->rec.b = 0x44;
+            level = game_effect_water(c->x, c->z);
+            if (!level)
+                level = game_effect_floor(c->x, c->y, c->z, &inside);
+            if (level < c->y) {
+                set_frame(c, 10);
+                fx_stop(c);
+                c->rec.sy = 0x1000;
+                break;
+            }
+        }
+        r->a = 0x55;
+        r->b = 0;
+        n->flags = FX_ON;
+        break;
+    case 0x49:
+        if (n->frame == r->p2) {
+            r->ax = -3;
+            r->ay = -1;
+            r->vx /= 2;
+            r->a = 0;
+        }
+        break;
+    case 0x4A:
+        for (int k = 0; k < 10; k++)
+            fx_splashes(n, 0, 100);
+        fx_end(n);
+        break;
+    case 0x4B: // the waterfall of 407, until flag 4:0x76 turns it off (0x800232d8)
+        if (!flag_get(4, 0x76)) {
+            n->flags = FX_ON;
+        } else if (++r->w20 >= 0x5B) {
+            fx_end(n);
+            break;
+        }
+        if (r->w18 % 5 == 0) {
+            if (r->w20)
+                r->sx = r->sx * 80 / 100;
+            c = fx_child(n, n->id, 1, n->size, n->dir);
+            if (c) {
+                c->flags = FX_ON | FX_SHOWN | FX_BLENDED | FX_FOLLOWS | FX_ANIMATED | FX_MOVED;
+                if (r->w20)
+                    c->rec.sx = r->sx;
+            }
+        }
+        r->w18++;
+        break;
+    case 0x4E:
+        fx_step_random(n);
+        fx_scale_speed(n);
+        break;
+    case 0x52: { // something heavy falls into water (0x800240dc)
+        static const struct { uint8_t row; int16_t up, percent; } column[] = {
+            { 0, 0, 180 }, { 0, -300, 150 }, { 0, -290, 120 }, { 1, -260, 115 }, { 1, -230, 100 }, { 2, -190, 90 },
+            { 3, 190, 90 }, { 3, 230, 105 }, { 4, 260, 110 }, { 4, 290, 140 }, { 4, 300, 170 } };
+        n->flags = FX_ON | FX_MOVED;
+        for (unsigned k = 0; k < sizeof(column) / sizeof(column[0]); k++)
+            if (column[k].row == r->p2) {
+                n->local[1] += column[k].up * n->size / 4096;
+                fx_splashes(n, 1, column[k].percent);
+            }
+        if (++r->p2 > 4) {
+            fx_child(n, 0x1A, (n->type & 0xF8) + 4, n->size, n->dir);
+            fx_end(n);
+        }
+        break;
+    }
+    case 0x54:
+        fx_end(n);
+        fx_here(n, 0x14, 0, n->size, 0);
+        break;
+    case 0x55: // the jet goes on
+        if (!(r->w18 & 3))
+            fx_start(0x1C, 2, 0, 0, n->local, n->size, n->dir, 0);
+        r->w18++;
+        break;
+    case 0x56: // casings and shells in a row (0x80024ccc)
+        if (r->p2 == 0 || r->p2 == 1 || r->p2 == 3 || r->p2 == 6)
+            for (int k = r->p2 == 1 || r->p2 == 3 ? 2 : 1; k > 0; k--)
+                fx_child(n, 2, 6, n->size, n->dir + rnd() % 30 * 400);
+        if (r->p2++ == 6)
+            fx_end(n);
+        break;
+    case 0x57:
+        if (under_water(n) || game_effect_floor(n->x, n->y, n->z, &inside) < n->y) {
+            set_frame(n, 8);
+            fx_stop(n);
+        }
+        break;
+    }
+}
+
+// FUN_8001d070: the place, the second handler, the movement, the frames
+static void fx_tick_one(Instance *n)
+{
+    Record *r = &n->rec;
+    place(n);
+    if (n->y > 20000 || n->y < -40000) { // far out of the room (handlers that are not ported)
+        fx_end(n);
+        return;
+    }
+    // (nothing of the engine's own ends or bounces: enemy.c / main.c move them)
+    if (!n->held)
+        run(n, r->b);
+    if (!n->active)
+        return;
+    if ((n->flags & FX_MOVED) && !n->held) {
+        n->moved[0] += r->vx;
+        n->moved[1] += r->vy;
+        n->moved[2] += r->vz;
+        r->vx += r->ax;
+        r->vy += r->ay;
+        r->vz += r->az;
+    }
+    if (n->flags & FX_ANIMATED) {
+        const Effect *f = &effects[n->effect];
+        if (n->timer == 0) {
+            int next = n->frame + 1;
+            if (next >= f->e->frames || (f->frames[next].time == 0 && f->frames[next].sprite == 0)) {
+                fx_end(n);
+                return;
+            }
+            if (f->frames[next].time == 255) // go to
+                next = f->frames[next].sprite;
+            set_frame(n, next);
+        }
+        n->timer--;
+    }
+}
+
 void roomfx_tick(void)
 {
+    // FUN_8001ccec: first every part's first handler, then the rest
+    for (int i = 0; i < MAX_INSTANCES; i++) {
+        Instance *n = &inst[i];
+        if (!n->active || n->thrown || !(n->flags & FX_ON))
+            continue;
+        if (n->parent && !inst[n->parent - 1].active)
+            fx_end(n);
+        else
+            run(n, n->rec.a);
+    }
     for (int i = 0; i < MAX_INSTANCES; i++) {
         Instance *n = &inst[i];
         if (!n->active)
             continue;
+        if (!n->thrown) {
+            if (n->flags & FX_AGAIN) {
+                n->flags = FX_ON | FX_SHOWN | FX_ANIMATED | FX_MOVED;
+                run(n, n->rec.a);
+            }
+            if (n->active && (n->flags & FX_ON))
+                fx_tick_one(n);
+            continue;
+        }
         const Effect *f = &effects[n->effect];
-        if (n->flags & THROWN) {
-            if (n->lying) { // on the floor: still, then gone
-                if (--n->lying == 0)
-                    n->active = 0;
-                continue;
-            }
-            int landed = 0;
-            for (int k = 0; k < THROWN_STEPS && !n->lying; k++)
-                landed |= thrown_step(n);
-            if (landed)
-                continue;
-        }
-        if (n->flags & SUB_FALLS) {
-            n->x += n->vx;
-            n->y += n->vy;
-            n->z += n->vz;
-            n->vy += GRAVITY;
-            if (n->y >= 0) { // the floor
+        if (n->lying) { // on the floor: still, then gone
+            if (--n->lying == 0)
                 n->active = 0;
-                continue;
-            }
+            continue;
         }
+        int landed = 0;
+        for (int k = 0; k < THROWN_STEPS && !n->lying; k++)
+            landed |= thrown_step(n);
+        if (landed)
+            continue;
         if (n->timer > 1) {
             n->timer--;
             continue;
         }
         int next = n->frame + 1;
-        for (int guard = 0; guard < 4; guard++) {
-            if (next >= f->e->frames || f->frames[next].time == 0) { // the end
-                if (!(n->flags & SUB_REPEATS)) {
-                    n->active = 0;
-                    break;
-                }
-                next = n->first;
-                continue;
-            }
-            if (f->frames[next].time != 255)
-                break;
-            next = f->frames[next].sprite; // go to
-        }
-        if (!n->active)
-            continue;
-        n->frame = next;
-        n->timer = f->frames[next].time;
+        if (next < f->e->frames && f->frames[next].time == 255)
+            next = f->frames[next].sprite;
+        if (next >= f->e->frames || f->frames[next].time == 0)
+            n->active = 0;
+        else
+            set_frame(n, next);
     }
+}
+
+#define TEXEL_BITS 12 // a texel's way over the screen, bits after the point
+static int to_v16(int64_t v)
+{
+    v >>= TEXEL_BITS;
+    return v > 32767 ? 32767 : v < -32767 ? -32767 : (int)v;
 }
 
 // quads: the sprites of every shown frame
@@ -458,12 +1290,12 @@ int roomfx_count(void)
 {
     int c = 0;
     for (int i = 0; i < MAX_INSTANCES; i++)
-        if (inst[i].active)
+        if (shown(&inst[i]))
             c += effects[inst[i].effect].frames[inst[i].frame].count;
     return c;
 }
 
-void roomfx_draw(const int32_t cam_from[3], const int32_t cam_to[3])
+void roomfx_draw(const int32_t cam_from[3], const int32_t cam_to[3], int screen)
 {
     if (!roomfx_count())
         return;
@@ -491,46 +1323,57 @@ void roomfx_draw(const int32_t cam_from[3], const int32_t cam_to[3])
         for (int k = 0; k < 3; k++)
             u[k] = -u[k];
 
-    glPolyFmt(POLY_ALPHA(28) | POLY_CULL_NONE | POLY_ID(61));
-    glColor3b(255, 255, 255);
+    // The PS1 blends half and half, adds, subtracts or adds a quarter; the DS has only an alpha:
+    // what adds is nearly solid, what adds a quarter faint, what subtracts a black veil.
+    static const uint8_t alphas[4] = { 16, 28, 14, 9 };
     for (int i = 0; i < MAX_INSTANCES; i++) {
         const Instance *n = &inst[i];
-        if (!n->active)
+        if (!shown(n))
             continue;
         const Effect *fx = &effects[n->effect];
+        const Effect *lender = &effects[n->lender]; // mostly fx itself
+        int blend = n->flags & FX_BLENDED ? n->tpage >> 5 & 3 : -1, dark = blend == 2 ? 0 : 255;
+        int alpha = n->thrown ? 28 : blend < 0 ? 31 : (alphas[blend] * lender->strength[n->row] + 15) / 31;
+        glPolyFmt(POLY_ALPHA(alpha > 0 ? alpha : 1) | POLY_CULL_NONE | // (alpha 0 = wireframe)
+                  POLY_ID(FX_POLY_ID + i % 20));
+        glColor3b(dark, dark, dark);
         const Frame *fr = &fx->frames[n->frame];
         glBindTexture(0, fx->tex);
-        if (n->row < MAX_PALETTES && fx->pal[n->row])
-            glAssignColorTable(0, fx->pal[n->row]);
-        else
-            glAssignColorTable(0, fx->pal[0]);
+        glAssignColorTable(0, lender->pal[n->row] ? lender->pal[n->row] : fx->pal[0]);
         glBindTexture(0, fx->tex);
-        float k = WORLD_PER_TEXEL * n->scale / 4096.0f;
+        // a turned one is sized by the camera's distance / 16 (0x80073640)
+        float k = (n->flags & FX_TURNED ? screen / 16.0f : WORLD_PER_TEXEL) * n->size / 4096.0f;
+        float axes[2][3];
+        const float *ax = r, *ay = u;
+        if (n->flags & FX_TURNED) {
+            turn_axes(n, axes);
+            ax = axes[0];
+            ay = axes[1];
+        }
+        // one texel right and one down in the room: soft float once per effect, not per corner
+        float kx = k * n->rec.sx, ky = k * n->rec.sy; // (4096 = 1: TEXEL_BITS)
+        int32_t right[3], down[3];
+        for (int c = 0; c < 3; c++) {
+            right[c] = (int32_t)(ax[c] * kx);
+            down[c] = (int32_t)(ay[c] * ky);
+        }
         glPushMatrix();
         glTranslatef32(n->x + nearer[0], n->y + nearer[1], n->z + nearer[2]);
-        for (int s = fr->sprite; s < fr->sprite + fr->count && s < fx->e->sprites; s++) {
-        const Sprite *sp = &fx->sprites[s];
-        // corners in texels from the anchor: x right, y down
-        float x0 = sp->x, x1 = sp->x + fr->size, y0 = sp->y, y1 = sp->y + fr->size;
-        int u0 = sp->u, u1 = sp->u + fr->size;
-        if (n->flags & SUB_MIRRORED) {
-            float t = -x1;
-            x1 = -x0;
-            x0 = t;
-            int tu = u0;
-            u0 = u1;
-            u1 = tu;
-        }
-        float xs[4] = { x0, x1, x1, x0 }, ys[4] = { y0, y0, y1, y1 };
-        int us[4] = { u0, u1, u1, u0 }, vs[4] = { sp->v, sp->v, sp->v + fr->size, sp->v + fr->size };
         glBegin(GL_QUADS);
-        for (int c = 0; c < 4; c++) {
-            glTexCoord2t16(inttot16(us[c]), inttot16(vs[c]));
-            glVertex3v16((int16_t)((r[0] * xs[c] + u[0] * ys[c]) * k), (int16_t)((u[1] * ys[c]) * k),
-                         (int16_t)((r[2] * xs[c] + u[2] * ys[c]) * k));
+        for (int s = fr->sprite; s < fr->sprite + fr->count && s < fx->e->sprites; s++) {
+            const Sprite *sp = &fx->sprites[s];
+            // corners in texels from the anchor: x right, y down
+            int x0 = sp->x, x1 = sp->x + fr->size, y0 = sp->y, y1 = sp->y + fr->size, u0 = sp->u, u1 = sp->u + fr->size;
+            const int xs[4] = { x0, x1, x1, x0 }, ys[4] = { y0, y0, y1, y1 };
+            const int us[4] = { u0, u1, u1, u0 }, vs[4] = { sp->v, sp->v, sp->v + fr->size, sp->v + fr->size };
+            for (int c = 0; c < 4; c++) {
+                glTexCoord2t16(inttot16(us[c]), inttot16(vs[c]));
+                glVertex3v16(to_v16((int64_t)right[0] * xs[c] + (int64_t)down[0] * ys[c]),
+                             to_v16((int64_t)right[1] * xs[c] + (int64_t)down[1] * ys[c]),
+                             to_v16((int64_t)right[2] * xs[c] + (int64_t)down[2] * ys[c]));
+            }
         }
         glEnd();
-        }
         glPopMatrix(1);
     }
 }

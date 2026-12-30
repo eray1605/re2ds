@@ -1,4 +1,4 @@
-// re2ds - the messages on the upper screen (see msgtop.h). Eight 64 x 32
+// re2ds - the messages on the game's (lower) screen (see msgtop.h). Eight 64 x 32
 // sprites (16 colours, VRAM F, OAM 2-9) cover the bottom 256 x 64 of the
 // picture; the text is drawn into a 4 bpp buffer and copied as tiles.
 #include <nds.h>

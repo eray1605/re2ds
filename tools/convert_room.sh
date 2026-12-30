@@ -15,7 +15,7 @@ SPAWN_CAM=0
 ./tools/bss2ppm "$BSS" "build/bg/$R" 2>/dev/null
 python3 -I tools/rdt2json.py "$DISC/PL0/RDT/$RDT.RDT" "build/room/$RDT.json" > /dev/null
 python3 -I tools/bssmask.py "$BSS" "build/mask/$R" > /dev/null
-python3 -I tools/bg2ds.py "build/bg/$R" build/ds/bg > /dev/null
+python3 -I tools/bg2ds.py "build/bg/$R" build/ds/bg --rdt "$DISC/PL0/RDT/$RDT.RDT" > /dev/null
 python3 -I tools/room2ds.py "build/room/$RDT.json" "build/ds/room/$LOWER.bin" "$SPAWN_CAM" > /dev/null
 python3 -I tools/mask2ds.py "build/room/$RDT.json" "build/mask/$R" "build/ds/mask/$R" > /dev/null
 python3 -I tools/vab2ds.py "$DISC/PL0/RDT/$RDT.RDT" "build/ds/sound/$LOWER.bin" --rdt > /dev/null

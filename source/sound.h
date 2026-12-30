@@ -11,6 +11,7 @@ void sound_bank_free(void *bank);
 int sound_play(const void *bank, int note, int volume, int pan);
 // Length in DS frames (60 Hz) of the sample for note, 0 if none.
 int sound_frames(const void *bank, int note);
+void sound_settings(int percent, int one_channel); // the options menu: the effects' volume 0-100, mono
 // a DS channel of the effects' (13-15; voice: 15, for a voice clip or a movie)
 int sound_channel(int voice);
 
