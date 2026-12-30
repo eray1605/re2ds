@@ -7,6 +7,9 @@
 
 // Loads door file n (door/doorNN_*.bin, sound/doorNN.bin). Returns 0 if missing.
 int door_begin(int file, int variant_byte);
+int door_texture(void); // its texture, if door_begin found no room for it; 0 if there is still none
+const void *door_bank(void); // the last door's sounds (PS1 bank 0), NULL before the first
+void door_bank_free(void);   // ... gone with the room they led to
 // One display frame: runs the program at the PS1 rate, renders the door.
 // Returns 0 once the sequence has ended.
 int door_frame(void);

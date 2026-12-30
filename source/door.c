@@ -375,13 +375,33 @@ static void run_thread(DoorThread *t)
     }
 }
 
+const void *door_bank(void) { return bank; }
+
+void door_bank_free(void) // long done playing
+{
+    sound_bank_free(bank);
+    bank = NULL;
+}
+
+int door_texture(void)
+{
+    if (tex_id >= 0 || !tex_data)
+        return 1;
+    glGenTextures(1, &tex_id);
+    glBindTexture(0, tex_id);
+    if (!glTexImage2D(0, 0, GL_RGB256, TEXTURE_SIZE_128, TEXTURE_SIZE_256, 0, TEXGEN_TEXCOORD, tex_data + 512)) {
+        glDeleteTextures(1, &tex_id);
+        tex_id = -1;
+        return 0;
+    }
+    glColorTableEXT(0, 0, 256, 0, 0, (const uint16_t *)tex_data);
+    return 1;
+}
+
 int door_begin(int file, int variant_byte)
 {
     char path[48];
-    if (bank) {
-        sound_bank_free(bank); // previous door's bank, long done playing
-        bank = NULL;
-    }
+    door_bank_free();
     memset(parts, 0, sizeof(parts));
     memset(threads, 0, sizeof(threads));
     memset(vars, 0, sizeof(vars));
@@ -403,13 +423,9 @@ int door_begin(int file, int variant_byte)
     snprintf(path, sizeof(path), "nitro:/door/door%02x_tex.bin", file);
     uint32_t size;
     tex_data = asset_load(path, &size);
-    if (tex_data) {
+    if (tex_data)
         DC_FlushRange(tex_data, size);
-        glGenTextures(1, &tex_id);
-        glBindTexture(0, tex_id);
-        glTexImage2D(0, 0, GL_RGB256, TEXTURE_SIZE_128, TEXTURE_SIZE_256, 0, TEXGEN_TEXCOORD, tex_data + 512);
-        glColorTableEXT(0, 0, 256, 0, 0, (const uint16_t *)tex_data);
-    }
+    door_texture();
     snprintf(path, sizeof(path), "nitro:/sound/door%02x.bin", file);
     bank = sound_bank_load(path);
     start_thread(0, 0);
@@ -479,5 +495,5 @@ void door_end(void)
     if (model.data)
         asset_free(model.data);
     model.data = NULL;
-    // the bank stays until the next door: the closing sound may still play
+    // the bank stays until the next room: the closing sound may still play, the room's scripts use it
 }

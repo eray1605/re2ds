@@ -10,6 +10,8 @@ Output menu/items.bin:
   u32 "RIT1", u16 icon count, u16 name count, u8 ui colours[8] (palette
   indices: black, dark, grey, light, white, green, yellow, red; set in
   entries the icons do not use), u16 palette[256], u8 icons[count][30][40],
+  u16 portrait width, height, the portraits of Leon, Ada (FUN_8006ed4c: 0x2c further right), Hunk (0x58)
+  and To-fu (white, his name on it),
   u16 name offsets[count] (from the start of the names), ASCII names, NUL each.
 
 Usage: python3 -I menu2ds.py SLES_009.72 ST0.TIM ITEMALL.PIX out.bin
@@ -78,7 +80,11 @@ def main():
             cache[v] = min(range(1, 256), key=lambda i: sum((a - b) ** 2 for a, b in zip(rgb(pal[i]), rgb(v))))
         return cache[v]
     pw, ph = 40, 46
-    portrait = bytes(nearest(pal2[img[(210 + y) * w + x]]) for y in range(ph) for x in range(pw))
+    portrait = bytes(nearest(pal2[img[(210 + y) * w + x0 + x]])
+                     for x0 in (0, 0x2C, 0x58) for y in range(ph) for x in range(pw))
+    # To-fu's is the white field at (0, 180), 39 x 20, twice, under the name at (42, 180), 39 x 10
+    portrait += bytes(nearest(pal2[img[(180 + (y if y < 10 else y % 20)) * w + (42 + min(x, 37) if y < 10 else min(x, 38))]])
+                      for y in range(ph) for x in range(pw))
     out += pix[:count * 1200] + struct.pack("<HH", pw, ph) + portrait
     out += struct.pack(f"<{len(offs)}H", *offs) + blob
     open(sys.argv[4], "wb").write(out)

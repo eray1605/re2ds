@@ -16,21 +16,17 @@ A block (FUN_8001b8fc reads it): frames of 8 bytes (first sprite, sprite
 count, time, size, s16, s16): time 255 = go to frame <first sprite>, time 0 =
 end; sprites of 4 bytes (u, v, s8 x, s8 y: the top left corner from the
 anchor, each a square of the frame's size); then a u16 table of sub effects
-(in u32 units from the table) whose records start with u16 part count, u16,
-then 24 bytes per part: u16, u16, u16 mode (11 = repeats from the first
-frame at the end), u16 first frame, u16 scale x, u16 scale y (4096 = 1),
-u16 fall (glass shards: 3072 / 9728, 0 for fires and smoke), u16, u16 speed
-(shards: 32..128, thrown along the sce_espr_on direction), ..., the last u16
-0x0800 = drawn mirrored. Only the first part of a sub effect is used here.
+(in u32 units from the table). A sub effect: u16 parts, u16, then per part
+u16 records, u16 and its records of 24 bytes, a small program that
+source/roomfx.c runs like the PS1 (docs/engine-notes.md, section 5).
 
 Output room/<rdt>_esp.bin or effect/core_fx.bin:
-  u32 "RRE1", u16 effects, u16 0
+  u32 "RRE2", u16 effects, u16 0
   effects[]: u8 id, u8 palettes, u8 frames, u8 sprites, u8 subs, u8 tex height
-             log2, u16 0, u32 data offset
+             log2, u16 tpage (bits 5-6: how semi-transparent parts blend), u32 data offset
   data: u16 palettes[n][16], frames (u8 first sprite, u8 count, u8 time,
-        u8 size), sprites (u8 u, u8 v, s8 x, s8 y), subs (u8 first frame,
-        u8 flags: 1 mirrored, 2 repeats, 4 falls; u16 scale, 4096 = 1;
-        u16 speed, u16 0), 4 bpp texels 256 x 2^log2 (padded)
+        u8 size), sprites (u8 u, u8 v, s8 x, s8 y), the sub effects as on the
+        disc (table first), 4 bpp texels 256 x 2^log2 (padded)
 Rooms without effects get no file.
 
 Usage: python3 -I resp2ds.py ROOM1000.RDT out.bin
@@ -40,7 +36,7 @@ import os
 import struct
 import sys
 
-MAGIC = 0x31455252  # "RRE1"
+MAGIC = 0x32455252  # "RRE2"
 CORE_PALETTES = 4   # rows from the effect's own (sce_espr_on adds type >> 3)
 
 
@@ -49,31 +45,32 @@ def parse_block(d, b):
     frames = [struct.unpack_from("<BBBBhh", d, b + 8 + 8 * j) for j in range(nf)]
     sprites = [struct.unpack_from("<BBbb", d, b + 8 + 8 * nf + 4 * j) for j in range(ns)]
     table = b + (nf * 2 + ns + 2) * 4
-    subs = []
+    count, end, prev = 0, table, 0
     for s in range(8):
         t = struct.unpack_from("<H", d, table + 2 * s)[0]
-        if s and (t == 0 or t <= struct.unpack_from("<H", d, table + 2 * (s - 1))[0]):
+        if t <= prev:
             break
-        rec = table + 4 * t
-        mode, first, scale, _, fall, _, speed = struct.unpack_from("<7H", d, rec + 8)
-        flags = struct.unpack_from("<H", d, rec + 26)[0]
-        subs.append((min(first, max(nf - 1, 0)),
-                     (1 if flags & 0x800 else 0) | (2 if mode == 11 else 0) | (4 if fall else 0),
-                     min(scale, 0xFFFF), speed if fall else 0))
-    return frames, sprites, subs
+        prev, p = t, table + 4 * t
+        parts = struct.unpack_from("<H", d, p)[0]
+        p += 4
+        for _ in range(parts):
+            p += 4 + 24 * struct.unpack_from("<H", d, p)[0]
+        assert parts and p <= len(d), "sub effect outside the file"
+        count, end = s + 1, max(end, p)
+    return frames, sprites, (count, d[table:end])
 
 
 def write(out, effects):
     head = struct.pack("<IHH", MAGIC, len(effects), 0)
     pos = len(head) + 12 * len(effects)
     table, data = b"", b""
-    for eid, frames, sprites, subs, log2, palettes, texels in effects:
-        table += struct.pack("<BBBBBBHI", eid, len(palettes) // 16, len(frames), len(sprites), len(subs), log2,
-                             0, pos + len(data))
+    for eid, frames, sprites, (subs, program), log2, palettes, texels, tpage in effects:
+        table += struct.pack("<BBBBBBHI", eid, len(palettes) // 16, len(frames), len(sprites), subs, log2,
+                             tpage, pos + len(data))
         blob = struct.pack(f"<{len(palettes)}H", *[c & 0x7FFF for c in palettes])
         blob += b"".join(struct.pack("<BBBB", s, max(c, 1), t, size) for s, c, t, size, _, _ in frames)
         blob += b"".join(struct.pack("<BBbb", *sp) for sp in sprites)
-        blob += b"".join(struct.pack("<BBHHH", f, fl, sc, sp, 0) for f, fl, sc, sp in subs)
+        blob += program
         blob += bytes(-len(blob) % 4) + texels
         data += blob
     with open(out, "wb") as f:
@@ -94,7 +91,8 @@ def room(path, out):
     for slot in range(8):
         if ids[slot] == 0xFF:
             continue
-        frames, sprites, subs = parse_block(d, esp + struct.unpack_from("<I", d, esp_end - 4 * slot)[0])
+        block = esp + struct.unpack_from("<I", d, esp_end - 4 * slot)[0]
+        frames, sprites, subs = parse_block(d, block)
         magic, flags = struct.unpack_from("<II", d, tim)
         assert magic == 0x10 and flags == 8, f"slot {slot}: expected a 4 bpp TIM"
         clen, _, _, cw, ch = struct.unpack_from("<IHHHH", d, tim + 8)
@@ -108,7 +106,7 @@ def room(path, out):
         while (1 << log2) < ih:
             log2 += 1
         texels += bytes(128 * ((1 << log2) - ih))
-        effects.append((ids[slot], frames, sprites, subs, log2, palettes, texels))
+        effects.append((ids[slot], frames, sprites, subs, log2, palettes, texels, struct.unpack_from("<H", d, block + 6)[0]))
     write(out, effects)
 
 
@@ -135,7 +133,7 @@ def core(esp_path, core_tim, tex_pal, out):
             row = y - cy + r
             base = row * cw + (x - cx)
             palettes += clut[base:base + 16] if 0 <= row < ch else [0] * 16
-        effects.append((eid, frames, sprites, subs, 8, palettes, texels))
+        effects.append((eid, frames, sprites, subs, 8, palettes, texels, tpage))
     write(out, effects)
 
 

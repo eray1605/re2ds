@@ -49,6 +49,16 @@ endif
 
 ARCH     := -marm -mthumb-interwork -march=armv5te -mtune=arm946e-s
 CFLAGS   := -g -Wall -O2 -ffunction-sections -fdata-sections $(ARCH) $(INCLUDE) -DARM9
+# make WARN=1 (after make clean): what the room scripts want and the port lacks goes to the
+# emulator's debug output (script_warn, source/script.c)
+ifdef WARN
+CFLAGS   += -DSCRIPT_WARN
+endif
+# make DEBUG_HEAP=1 (after make clean): free heap, vertices, polygons and frame time over the game's
+# screen (source/debugtop.c); a file that cannot be loaded is named on the debug output
+ifdef DEBUG_HEAP
+CFLAGS   += -DDEBUG_HEAP
+endif
 CXXFLAGS := $(CFLAGS) -fno-rtti -fno-exceptions
 ASFLAGS  := -g $(ARCH)
 LDFLAGS   = -specs=ds_arm9.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map) -Wl,--gc-sections

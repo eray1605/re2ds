@@ -14,6 +14,7 @@ void game_aot_on(int n) { (void)n; }
 int game_busy(void) { return 0; }
 void game_show_message(const char *text) { messages++; (void)text; }
 int game_message_open(void) { return 0; }
+void game_background_scroll(int n) { (void)n; }
 void game_cut_change(int cam) { cut_changes++; (void)cam; }
 void game_set_player_pos(int32_t x, int32_t y, int32_t z) { pos_sets++; (void)x; (void)y; (void)z; }
 void game_set_player_dir(int16_t dir) { (void)dir; }
@@ -23,6 +24,9 @@ void game_bgmtbl_set(int s, int r, int m, int u) { (void)s; (void)r; (void)m; (v
 void game_object_super(int n, int p, int pt, const int16_t pos[3], const int16_t dir[3]) { (void)n; (void)p; (void)pt; (void)pos; (void)dir; }
 void game_object_super_reset(int n, const int16_t dir[3]) { (void)n; (void)dir; }
 void game_shake(int x, int y) { (void)x; (void)y; }
+void game_lines_begin(void) { }
+void game_line(int row, int x) { (void)row; (void)x; }
+void game_lines_end(void) { }
 int game_player_poisoned(void) { return 0; }
 void game_player_cure(void) {}
 void game_espr_on2(const uint8_t *ins, int d) { (void)ins; (void)d; }
@@ -33,17 +37,18 @@ void game_neck_set(int w, int i, const uint8_t *ins) { (void)w; (void)i; (void)i
 uint8_t *game_light_record(int cam) { (void)cam; return NULL; }
 void game_super_on(int work, int index, const uint8_t *ins) { (void)work; (void)index; (void)ins; }
 void game_voice_volume(int v) { (void)v; }
-void game_enemy_part_fx(int s, int p, int d) { (void)s; (void)p; (void)d; }
+void game_enemy_part_fx(int s, const uint8_t *i, int d) { (void)s; (void)i; (void)d; }
 void game_music_scale(int p) { (void)p; }
 void game_espr_task(int k, int i) { (void)k; (void)i; }
 void game_mirror_set(const uint8_t *ins) { (void)ins; }
+void game_partner_hp(int hp) { (void)hp; }
 int game_keys(int pressed) { (void)pressed; return 0; }
 void game_fade_set(int n, int k, int s) { (void)n; (void)k; (void)s; }
 void game_fade_adjust(int n, int l) { (void)n; (void)l; }
 void game_player_heal(int i, int a) { (void)i; (void)a; }
 void game_item_get(int item, int count) { printf("  item get %02x x%d\n", item, count); }
 void game_movie(int n) { (void)n; }
-void game_play_sound(int bank, int sound) { (void)bank; (void)sound; }
+void game_se_on(const uint8_t *ins) { (void)ins; }
 int game_enemy_member(int s, int m, int *v) { (void)s; (void)m; (void)v; return 0; }
 void game_enemy_member_set(int s, int m, int v) { (void)s; (void)m; (void)v; }
 int game_player_member(int m, int *v) { (void)m; (void)v; return 0; }
@@ -54,7 +59,7 @@ void game_object_set(const uint8_t *ins) { (void)ins; }
 void game_object_hide(int model) { (void)model; }
 void game_espr_on(const uint8_t *ins) { (void)ins; }
 void game_espr3d_on(const uint8_t *ins) { (void)ins; }
-void game_espr_kill(int id, int type) { (void)id; (void)type; }
+void game_espr_kill(int id, int type, int kind, int index) { (void)id; (void)type; (void)kind; (void)index; }
 void game_floor_sound_set(int n, int on) { (void)n; (void)on; }
 int game_object_member(int n, int m, int *v) { (void)n; (void)m; (void)v; return 0; }
 void game_object_member_set(int n, int m, int v) { (void)n; (void)m; (void)v; }

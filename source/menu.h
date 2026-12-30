@@ -1,4 +1,4 @@
-// re2ds - the status screen on the lower DS screen: condition, the weapon in
+// re2ds - the status screen on the lower DS screen, in place of the game: condition, the weapon in
 // hand, Leon's 8 item slots with the PS1 icons (menu/items.bin), commands
 // and the text box for messages. Touch or buttons; play pauses while it has
 // the focus.
@@ -20,7 +20,7 @@ void menu_message(const char *text);
 int menu_message_open(void);
 // A choice over the whole lower screen (yes / no, save slots): up / down and
 // A or touch pick a line, B cancels if allowed (-1). Runs until answered,
-// calling frame_fn once per DS frame so the upper screen keeps going.
+// calling frame_fn once per DS frame (it waits for the vblank; music and voices go on).
 int menu_choose(const char *title, const char *const *lines, int count, int start, int can_cancel,
                 void (*frame_fn)(void));
 // The item box: Leon's slots and box[box_slots]; A picks an item, A on
@@ -29,24 +29,23 @@ void menu_item_box(InvSlot *box, int box_slots, void (*frame_fn)(void));
 // show the item's picture (as on the PS1 when picking it up) until the
 // message closes or, without a message, until the next input
 void menu_picture(int item);
-// another picture on the lower screen (the map): 256 x 192, 8 bpp; palette may be NULL
-// to keep the current one; menu_overlay_end brings the status screen back
+// another picture on the lower screen in place of the game (the options): 256 x 192, 8 bpp; either
+// may be NULL to keep it; menu_overlay_end brings back what was there
 void menu_overlay(const uint8_t *pixels, const uint16_t *palette);
 void menu_overlay_end(void);
-// During play the lower screen shows the map (main.c) unless the player chose
-// the status screen (Y) or the menu needs it (inventory, a message, a picture).
-int menu_lower_map(void);       // 1: the lower screen is the map's now
-void menu_lower_toggle(void);   // map <-> status screen during play
+// The upper screen is the map's (main.c), always
+void menu_upper(const uint8_t *pixels, const uint16_t *palette);
+void menu_upper_clear(void);
+// 1 once after the upper screen was drawn over: the map has to be drawn again
+int menu_upper_dirty(void);
 // ammunition for the weapon in hand in the inventory; load it (the reload)
 int inventory_spare_ammo(void);
 void inventory_reload(void);
-// subtitles (subs.h) in a box at the bottom of the lower screen; call once per
+// subtitles (subs.h) in a box at the bottom of the upper screen; call once per
 // DS frame after the screen was drawn, NULL when there is no line
 void menu_subtitle(const char *text);
-// movies: the lower screen black, for the subtitles alone (0: back to normal)
+// movies: the upper screen black, for the subtitles alone (0: back to normal)
 void menu_subtitle_blank(int on);
-// 1 once after the lower screen was drawn over: the map has to be drawn again
-int menu_lower_dirty(void);
-// debug mode: the lower screen shows the text console instead
+// debug mode: the upper screen shows the text console instead
 void menu_debug(int on);
 int menu_debug_on(void);

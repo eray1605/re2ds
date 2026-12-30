@@ -12,11 +12,13 @@ int music_playing(void);
 void music_room(int stage, int room);
 void music_pair(int main, int sub);   // a MAIN / SUB pair as in the table (0xFF none)
 void music_table_set(int stage, int room, int main, int sub); // sce_bgmtbl_set
-void music_table_reset(void);                    // new game: the starting table
+void music_table_reset(int which);               // new game: the starting table of scenario A 0, B 1, the extra modes 2
 int music_table_get(uint8_t *out, int max);      // the room pairs for a save; bytes
 void music_table_put(const uint8_t *in, int max);   // from a save
 void music_control(int id, int op, int type, int volume, int pan); // sce_bgm_control
 void music_scale(int percent); // scd_op_80: the music at a percentage of its volume
 void music_duck(int on);      // quieter while a voice clip plays
+void music_settings(int percent, int one_channel); // the options menu: volume 0-100, mono
+int music_volume(void);       // ... the movies' sound follows it (0x800cf1c6)
 int music_yield(void);
 int music_lend(int frames); // a music channel free for an effect for so many frames, -1 none        // no DS channel left for an effect: the quietest note stops (1 if one did)

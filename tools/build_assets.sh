@@ -28,7 +28,8 @@ fi
 python3 -I tools/pld2json.py "$DISC/PL0/PLD/PL00.PLD" build/leon/leon --plw "$DISC/PL0/PLD/PL00W00.PLW"
 python3 -I tools/model2ds.py build/leon/leon.json "$DISC/PL0/PLD/PL00.PLD" build/ds/model/leon
 # enemies and characters (model/emXX*.bin)
-python3 -I tools/em2ds.py "$DISC/SLES_009.72" "$DISC/PL0/PLD/CDEMD0.EMS" build/ds/model > /dev/null
+python3 -I tools/em2ds.py "$DISC/SLES_009.72" "$DISC/PL0/PLD/CDEMD0.EMS" build/ds/model \
+    --ada "$DISC/PL0/PLD/CDEMD2.EMS" > /dev/null
 
 # doors: sound/doorNN.bin and door/doorNN_{model,tex,prog}.bin from COMMON/DOOR/DOORNN.DO2
 mkdir -p build/ds/sound build/ds/door
@@ -72,6 +73,44 @@ for f in "$DISC"/PL0/PLD/PL00W*.PLW; do
     python3 -I tools/plw2ds.py "$DISC/PL0/PLD/PL00.PLD" "$f" build/leon/w "build/ds/model/$n" > /dev/null
 done
 
+# who else is played (source/main.c, player_files): Leon in other clothes - PL04 and PL06 have the
+# meshes of PL00 and PL02 and only another picture - and Ada with her own moves and her pistol
+player() { # PLD PLW name [--skin]
+    python3 -I tools/plw2ds.py "$DISC/PL0/PLD/$1.PLD" "$DISC/PL0/PLD/$2.PLW" build/leon/w "build/ds/model/$3" \
+        ${4:+--skin "$DISC/SLES_009.72"} > /dev/null
+}
+for w in 00 01 02 04 05 06 07 08 0D 0F 10 11 12; do
+    n=w$(echo $w | tr 'A-Z' 'a-z')
+    player PL02 PL00W$w pl02_$n
+    custom=PL00W$w
+    [ $w = 02 ] && custom=PL08W02
+    player PL08 $custom pl08_$n
+    player PL0A $custom pl0a_$n --skin
+done
+player PL0E PL0EW00 pl0e_w00 --skin
+player PL0E PL0EW03 pl0e_w03 --skin
+# the extra modes: Hunk and To-fu, each with the weapons he has (table 0x800a12b4)
+for w in 00 01 02 05 07; do
+    player PL0C PL0CW$w pl0c_w$w
+done
+for w in 00 01; do
+    player PL0D PL0DW$w pl0d_w$w
+done
+for p in 02 04 06 08 0A 0C 0D 0E; do
+    n=pl$(echo $p | tr 'A-Z' 'a-z')
+    python3 -I tools/pld2json.py "$DISC/PL0/PLD/PL$p.PLD" "build/leon/$n" > /dev/null
+    python3 -I tools/model2ds.py "build/leon/$n.json" "$DISC/PL0/PLD/PL$p.PLD" "build/leon/$n" > /dev/null
+    cp "build/leon/${n}_tex.bin" build/ds/model/
+done
+for p in 0a 0e; do # one skin for all its weapons
+    mv "build/ds/model/pl${p}_w00_skin.bin" "build/ds/model/pl${p}_skin.bin"
+    rm -f build/ds/model/pl${p}_w??_skin.bin
+done
+for p in 0C 0D 0E; do
+    python3 -I tools/vab2ds.py "$DISC/COMMON/SOUND/CORE$p.EDH" build/ds/sound/core$(echo $p | tr 'A-Z' 'a-z').bin \
+        --vb "$DISC/COMMON/SOUND/CORE$p.VB" > /dev/null
+done
+
 # music: MAINxx.BGM sequences and the room -> music table
 mkdir -p build/ds/music
 for f in "$DISC"/COMMON/SOUND/MAIN*.BGM; do
@@ -101,6 +140,9 @@ python3 -I tools/esp2ds.py "$DISC/COMMON/DATA/CORE00.ESP" "$DISC/COMMON/DATA/COR
 python3 -I tools/resp2ds.py --core "$DISC/COMMON/DATA/CORE00.ESP" "$DISC/COMMON/DATA/CORE01.TIM" \
     "$DISC/COMMON/DATA/TEX_PAL.TIM" build/ds/effect/core_fx.bin > /dev/null
 
+# the options menu (CONFIG.BIN, CONFIG.TIM, PADDU.TIM, COLOR.TIM)
+python3 -I tools/config2ds.py "$DISC/COMMON/BIN/CONFIG.BIN" "$DISC/COMMON/DATA" build/ds/menu > /dev/null
+
 # the title screen (PRESS ANY BUTTON, NEW GAME / LOAD GAME)
 python3 -I tools/title2ds.py "$DISC/COMMON/DATA/TIT_BG.TIM" "$DISC/COMMON/DATA/TMOJI.TIM" build/ds/title > /dev/null
 
@@ -116,9 +158,11 @@ python3 -I tools/files2ds.py "$DISC/COMMON/DATA/FILES.TIM" build/ds/files > /dev
 # the ending: its pictures and the results' texts (ENDING.BIN, END00, END10-14)
 python3 -I tools/ending2ds.py "$DISC/COMMON/BIN/ENDING.BIN" "$DISC/COMMON/DATA" build/ds/ending > /dev/null
 
-# "YOU DIED" (Leon)
+# "YOU DIED" (Leon, Hunk, To-fu)
 mkdir -p build/ds/die
-python3 -I tools/die2ds.py "$DISC/COMMON/DATA/DIED00.DIE" build/ds/die/died00.bin
+for p in 00 0C 0D; do
+    python3 -I tools/die2ds.py "$DISC/COMMON/DATA/DIED$p.DIE" build/ds/die/died$(echo $p | tr 'A-Z' 'a-z').bin
+done
 
 # voice clips (xa_on): per stage and the common ones
 mkdir -p build/ds/voice
