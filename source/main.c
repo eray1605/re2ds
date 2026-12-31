@@ -180,6 +180,7 @@ static struct {
 #define OBJ_HI_APART 0x0020     // two with it do not stop each other (0x80034e00; 112's boxes)
 // obj+0x10
 #define OBJ_ATTR_OFF 0x20       // off when it is set (0x80051698): what lies in a locker, a desk or a box
+#define OBJ_ATTR_UNLIT 0x10     // the room's lights leave it alone (0x80034168)
 #define OBJ_ATTR_BLEND 0x02     // its semi-transparent texels blend, the way bits 2-3 say:
 #define OBJ_BLEND(attr) ((attr) >> 2 & 3) // 0 half and half, 1 added, 2 subtracted, 3 a quarter added
 static Model rbj_enemy[MAX_ENEMIES];  // the room's animations per enemy slot (Kendo in 101)
@@ -571,7 +572,16 @@ static void show_camera_view(int cam)
         DC_FlushRange(masks.data, 512 + sizeof(MaskHeader) + 256 * masks.header->tex_height);
         glBindTexture(0, mask_tex);
         glColorSubTableEXT(0, 0, 256, 0, 0, masks.palette);
-        texture_write(glGetTexturePointer(mask_tex), masks.pixels, 256 * masks.header->tex_height);
+        // while the CPU has the texture memory nobody is drawn, and the old picture still shows:
+        // from the start of a vblank and by DMA, so Leon does not blink at a cut
+        void *to = glGetTexturePointer(mask_tex);
+        if (to) {
+            swiWaitForVBlank();
+            uint32_t banks = VRAM_CR;
+            VRAM_CR = VRAM_ENABLE * 0x01010101u; // A-D as LCDC
+            dmaCopyHalfWords(3, masks.pixels, to, 256 * masks.header->tex_height);
+            VRAM_CR = banks;
+        }
     }
     music_frame();
 
@@ -651,6 +661,10 @@ static void load_objects(int stage, int id)
     obj_tex_count = textures;
 }
 
+static void model_colour(void);
+static int light_at(const uint8_t *L, int32_t x, int32_t y, int32_t z);
+void game_light_part(const uint8_t *rgb);
+uint8_t *game_light_record(int cam);
 static const uint8_t *object_entry(int n) { return obj_data + 8 + 8 * obj_tex_count + 8 * n; }
 
 // One texture of a room object into VRAM; 0 = no room
@@ -1260,6 +1274,8 @@ static void draw_object_burst(int n, uint32_t list)
                 corners = w[k] == 1 ? 4 : 3;
                 corner = 0;
                 glBegin(w[k++]);
+            } else if (cmd == 0x21) { // it is not lit
+                k++;
             } else if (cmd == 0x22) {
                 tex[corner] = w[k++];
             } else if (cmd == 0x23) {
@@ -1291,9 +1307,10 @@ static void draw_object_burst(int n, uint32_t list)
 
 static void draw_object_faces(int n, uint32_t list, int water, int level)
 {
-    if (water)
+    if (water) {
+        model_colour();
         draw_water(n, level);
-    else if (objects[n].burst)
+    } else if (objects[n].burst)
         draw_object_burst(n, list);
     else
         glCallList((const u32 *)(obj_data + list));
@@ -1306,6 +1323,43 @@ static void veil_matrix(int shift)
     if (shift)
         glScalef32(4096 >> shift, 4096 >> shift, 4096);
     glMatrixMode(GL_MODELVIEW);
+}
+
+// Room object n's light (FUN_80033f70: the room's, as for the characters, from its own place): the
+// polygon format's bits. The converter has given its list the normals (or not, lit 0: old files).
+static int object_light(int n, int lit)
+{
+    if (!lit) {
+        model_colour();
+        return 0;
+    }
+    const uint8_t *L = game_light_record(-1);
+    if ((objects[n].attr & OBJ_ATTR_UNLIT) || !L || objects[n].type == 1) {
+        glMaterialf(GL_AMBIENT, 0);
+        glMaterialf(GL_DIFFUSE, 0);
+        glMaterialf(GL_EMISSION, RGB15(31, 31, 31));
+        return 0;
+    }
+    int32_t at[3] = { 0, 0, 0 };
+    for (int k = n, depth = 0; depth < 4; depth++) { // up to what it hangs on
+        const int32_t o[3] = { objects[k].pos[0] + at[0], objects[k].pos[1] + at[1] - (objects[k].type == 2 ? 900 : 0),
+                               objects[k].pos[2] + at[2] };
+        int kind = objects[k].parent & 0xC0, up = objects[k].parent & 0x3F, dir;
+        int32_t pos[3];
+        memcpy(at, o, sizeof(at));
+        if (kind == 0xC0 && up < MAX_OBJECTS && up != k && objects[up].placed) {
+            k = up;
+            continue;
+        }
+        if ((kind == 0x40 || kind == 0x80) && character_place(kind == 0x40 ? 0 : up, pos, &dir)) {
+            int32_t c = cosLerp(dir), s = sinLerp(dir);
+            at[0] = pos[0] + ((c * o[0] + s * o[2]) >> 12);
+            at[1] = pos[1] + o[1];
+            at[2] = pos[2] + ((-s * o[0] + c * o[2]) >> 12);
+        }
+        break;
+    }
+    return light_at(L, at[0], at[1], at[2]);
 }
 
 static void draw_objects(void)
@@ -1330,6 +1384,8 @@ static void draw_objects(void)
         int frame = objects[n].hold ? objects[n].tick / objects[n].hold : 0;
         // the water's tiles all show the first 64 x 64 texels (204's model of type 1 is something else)
         int water = objects[n].type == 1 && objects[n].shape < 15 && obj_look[tex].veils;
+        int lights = object_light(n, m[2]), bits = POLY_ALPHA(31) | cull_models | POLY_ID(1) | lights;
+        glPolyFmt(bits);
         glPushMatrix();
         object_matrix(n, 0);
         if (obj_look[tex].solid) {
@@ -1339,12 +1395,12 @@ static void draw_objects(void)
                 glBindTexture(0, obj_tex[tex]);
             }
             if (obj_look[tex].alpha < 31)
-                glPolyFmt(POLY_ALPHA(obj_look[tex].alpha) | cull_models | POLY_ID(OBJ_POLY_ID + n % 4));
+                glPolyFmt(POLY_ALPHA(obj_look[tex].alpha) | cull_models | POLY_ID(OBJ_POLY_ID + n % 4) | lights);
             draw_object_faces(n, list, 0, 0);
         }
         if (obj_look[tex].veils) {
             glBindTexture(0, obj_look[tex].frame[frame % obj_look[tex].veils]);
-            glPolyFmt(POLY_ALPHA(31) | cull_models | POLY_ID(OBJ_POLY_ID + n % 4));
+            glPolyFmt(POLY_ALPHA(31) | cull_models | POLY_ID(OBJ_POLY_ID + n % 4) | lights);
             veil_matrix(obj_look[tex].shift);
             draw_object_faces(n, list, water, obj_look[tex].level);
             veil_matrix(0);
@@ -1352,6 +1408,7 @@ static void draw_objects(void)
         glPolyFmt(POLY_ALPHA(31) | cull_models | POLY_ID(1));
         glPopMatrix(1);
     }
+    model_colour(); // the normals have changed it
 }
 
 // The objects a character's part carries (super_set with a part: what
@@ -1392,8 +1449,16 @@ void game_draw_attached(int who, int bone)
         glPushMatrix();
         object_local_matrix(n);
         glBindTexture(0, obj_tex[tex]);
-        model_colour(); // no normals: not the last colour the character's lights left
-        glCallList((const u32 *)(obj_data + list));
+        int unlit = m[2] && (objects[n].attr & OBJ_ATTR_UNLIT);
+        if (unlit) {
+            glMaterialf(GL_DIFFUSE, 0);
+            glMaterialf(GL_EMISSION, RGB15(31, 31, 31));
+        } else if (!m[2]) {
+            model_colour(); // no normals: not the last colour the character's lights left
+        }
+        glCallList((const u32 *)(obj_data + list)); // else in the light of who holds it
+        if (unlit)
+            game_light_part(NULL);
         glPopMatrix(1);
     }
 }
@@ -2018,7 +2083,7 @@ void game_player_unseen(int on) // obj+0 |= 0x80400
 }
 int game_light_character(int32_t x, int32_t y, int32_t z);
 
-// Someone at (x, y, z) is in the mirror: from now on what is drawn is reflected, lit as he is,
+// Someone with his hip at (x, y, z) is in the mirror: from now on what is drawn is reflected, lit as he is,
 // until game_mirror_end. 0: not to be seen there.
 int game_mirror_begin(int32_t x, int32_t y, int32_t z, int poly_id)
 {
@@ -2052,7 +2117,7 @@ void game_mirror_end(void) { glPopMatrix(1); }
 
 static void draw_player_mirrored(void)
 {
-    if (!game_mirror_begin(player.x, player.y, player.z, 1))
+    if (!game_mirror_begin(player.x, player.y + pose_ofs[1], player.z, 1))
         return;
     draw_player();
     game_mirror_end();
@@ -2476,6 +2541,39 @@ uint8_t *game_light_record(int cam)
     return cam >= 0 && cam < lit_cameras ? room_lit[cam] : NULL;
 }
 
+// The light of a shot, a flame or an explosion (0x80026310, 0x80026524): for two ticks light 2 of
+// the shown camera's record is a warm one 1200 in front of Leon, 2400 up, then half as bright. Only
+// the characters are lit by it: the PS1 puts the record back before it draws the objects.
+static struct { uint8_t lit, step; } flash;
+void game_flash_light(void) { flash.lit = 1; }
+
+static void flash_tick(void) // after the effects of a tick
+{
+    flash.step = flash.step == 1 ? 2 : 0;
+    if (!flash.step && flash.lit)
+        flash.step = 1;
+    flash.lit = 0;
+}
+
+static const uint8_t *flash_record(const uint8_t *L)
+{
+    static uint8_t r[LIT_RECORD];
+    static const uint8_t rgb[3] = { 255, 230, 160 };
+    memcpy(r, L, LIT_RECORD);
+    r[3] = 0;
+    for (int k = 0; k < 3; k++) {
+        int c = rgb[k] >> (flash.step - 1);
+        if (r[10 + k] < c)
+            r[10 + k] = (uint8_t)c;
+    }
+    const int16_t at[3] = { (int16_t)(player.x + ((1200 * cosLerp(player.dir)) >> 12)), -2400,
+                            (int16_t)(player.z - ((1200 * sinLerp(player.dir)) >> 12)) };
+    const uint16_t range = 6000;
+    memcpy(r + 28, at, sizeof(at));
+    memcpy(r + 38, &range, sizeof(range));
+    return r;
+}
+
 static int channel5(int c, float k)
 {
     int v = (int)(c * k + 0.5f);
@@ -2484,8 +2582,8 @@ static int channel5(int c, float k)
 
 static void model_colour(void);
 
-// The DS lights and material for a character standing at (x, y, z); returns
-// the POLY_FORMAT_LIGHTn bits for its glPolyFmt. Called with the camera's
+// The DS lights and material for a character whose part 0 (the hip, FUN_80026598: part + 0x5c)
+// is at (x, y, z); returns the POLY_FORMAT_LIGHTn bits for its glPolyFmt. Called with the camera's
 // matrix current (the light vectors go through it).
 // the next game_light_character's colours times dim / 31 (enemy.c: parts darkening, the
 // burning vines' 0x80102048); back to 31 after it
@@ -2529,7 +2627,22 @@ static void light_tofu(void)
     game_light_part(rgb);
 }
 
+static int light_at(const uint8_t *L, int32_t x, int32_t y, int32_t z);
+
 int game_light_character(int32_t x, int32_t y, int32_t z)
+{
+    const uint8_t *L = die.step >= DIE_PICTURE ? NULL : game_light_record(-1);
+    return light_at(L && flash.step ? flash_record(L) : L, x, y, z);
+}
+
+static int light_leon(void)
+{
+    int32_t hip[3];
+    leon_hip(hip);
+    return game_light_character(hip[0], hip[1], hip[2]);
+}
+
+static int light_at(const uint8_t *L, int32_t x, int32_t y, int32_t z)
 {
     float dim = (float)light_dim / 31.0f;
     light_dim = 31;
@@ -2538,7 +2651,6 @@ int game_light_character(int32_t x, int32_t y, int32_t z)
     int diffuse = (int)(31 * dim);
     lit_diffuse = RGB15(diffuse, diffuse, diffuse);
     glMaterialf(GL_DIFFUSE, lit_diffuse);
-    const uint8_t *L = die.step >= DIE_PICTURE ? NULL : game_light_record(-1);
     if (!L) { // the death's own light, or no table: the vertex colour as before
         int c[3] = { 255, 255, 255 };
         if (die.step >= DIE_PICTURE)
@@ -2690,11 +2802,11 @@ static void render_frame(void)
         died_draw();
         model_colour();
     }
-    glPolyFmt(POLY_ALPHA(31) | cull_models | POLY_ID(1) | game_light_character(player.x, player.y, player.z));
+    glPolyFmt(POLY_ALPHA(31) | cull_models | POLY_ID(1) | light_leon());
     draw_player();
     draw_player_mirrored();
     glPolyFmt(POLY_ALPHA(31) | cull_models | POLY_ID(1));
-    model_colour(); // the objects have no normals: the vertex colour as it was
+    model_colour();
     draw_objects();
     int fx = effect_count() + roomfx_count();
     enemy_draw(4 * fx, fx);
@@ -8064,7 +8176,7 @@ void game_enemy_effect_end(int handle) { roomfx_kill2(handle); }
 void game_partner_shot(int32_t x, int32_t y, int32_t z)
 {
     roomfx_spawn(3, 0x0A, x, y, z, GUN_FX(0x0E), 0);
-    roomfx_spawn(1, 0x00, x, y, z, GUN_FX(0x0E), 0);
+    roomfx_spawn_state(1, 1, 0x00, x, y, z, GUN_FX(0x0E), 0); // 1: it gives no light
     if (!partner_bank)
         partner_bank = sound_bank_load("nitro:/sound/arms02.bin");
     sound_at(partner_bank, 0, 0, x, y, z);
@@ -9072,6 +9184,7 @@ int main(void)
                 die_tick();
                 effect_tick();
                 roomfx_tick();
+                flash_tick();
                 player.shot = 0;
                 script_aot_frame_reset();
                 player.water = 0;

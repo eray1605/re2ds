@@ -18,6 +18,8 @@ void roomfx_3d_on(const uint8_t *ins); // sce_espr3d_on
 // effect id (the room's, else CORE00.ESP's), sub effect | palette row << 3,
 // size: 64 = 1 (the PS1's parameter / 64; 0 also means 1)
 void roomfx_spawn(int id, int type, int32_t x, int32_t y, int32_t z, int size, int dir_re2);
+// ... that starts with this state (+0x1b)
+void roomfx_spawn_state(int state, int id, int type, int32_t x, int32_t y, int32_t z, int size, int dir_re2);
 // the same at a place in an owner's frame (kinds: sce_espr_on, 0x80 | part = that part of Leon)
 void roomfx_spawn_owned(int id, int type, int kind, int index, const int32_t local[3], int size, int dir_re2);
 void roomfx_on2(const uint8_t *ins, int is_3d);   // sce_espr_on2 / sce_espr3d_on2: byte 1 = its number
@@ -42,6 +44,7 @@ int game_effect_place(int kind, int index, const int32_t local[3], int32_t out[3
 int32_t game_effect_water(int32_t x, int32_t z);
 int32_t game_effect_floor(int32_t x, int32_t y, int32_t z, int *inside);
 int game_effect_touches(int32_t x, int32_t y, int32_t z, int radius);
+void game_flash_light(void); // a shot, a flame or an explosion lights up who is there (0x80026310)
 int game_flame_hits(int32_t x, int32_t y, int32_t z, int dir_re2); // the flamethrower's flame hit somebody
 void roomfx_kill_owner(int kind, int index); // sce_espr_task: an owner's effects (kind 6: all)
 void roomfx_tick(void);                  // once per game tick

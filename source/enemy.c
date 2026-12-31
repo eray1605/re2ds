@@ -753,6 +753,7 @@ static Burst *burst_part(Enemy *e, int part, int up, int down, int out, int brak
 static uint16_t part_mask(const Model *m, int part);
 static void bursts_tick(void);
 int game_light_character(int32_t x, int32_t y, int32_t z); // main.c (below)
+static int light_body(const Enemy *e); // ... for an enemy: from where its part 0 is
 void game_light_dim(int dim);
 
 // Shadows (obj+0x16c, FUN_80016254): a flat quad on the floor under the body,
@@ -2054,6 +2055,27 @@ static void surface_turn(const Enemy *e)
     case SURF_WALL + 3: glRotateXi(-8192); break;
     case SURF_CEILING: glRotateZi(16384); break;
     }
+}
+
+// The room's light for an enemy: from where its part 0 is (FUN_80026598: part + 0x5c)
+static int light_body(const Enemy *e)
+{
+    int32_t o[3] = { 0, 0, 0 }, c = cosLerp(e->dir), s = sinLerp(e->dir);
+    if (e->pose_valid) {
+        o[0] = (c * e->pose_ofs[0] + s * e->pose_ofs[2]) >> 12;
+        o[1] = e->pose_ofs[1];
+        o[2] = (-s * e->pose_ofs[0] + c * e->pose_ofs[2]) >> 12;
+    }
+    int32_t x = o[0], y = o[1], z = o[2];
+    if (!is_spider(e)) // as surface_turn
+        switch (e->surface) {
+        case SURF_WALL + 0: x = -o[1], y = o[0]; break;
+        case SURF_WALL + 1: y = -o[2], z = o[1]; break;
+        case SURF_WALL + 2: x = o[1], y = -o[0]; break;
+        case SURF_WALL + 3: y = o[2], z = -o[1]; break;
+        case SURF_CEILING: x = -o[0], y = -o[1]; break;
+        }
+    return game_light_character(e->x + x, e->y + y, e->z + z);
 }
 
 // the middle of the body: above the feet, below a ceiling, beside a wall
@@ -5289,6 +5311,7 @@ static void licker_script(Enemy *e)
             if (e->surface == SURF_CEILING || (e->flags & 3) == 1) {
                 dog_enter(e, LICK_HANG);
                 e->trigger = 1; // drops at once
+                e->sub2 = 1;    // and waits down there for the scene to end
             } else {
                 dog_enter(e, LICK_IDLE);
             }
@@ -5472,8 +5495,18 @@ static void licker_hang(Enemy *e, const EnemyTarget *p, uint32_t d)
         e->y = e->floor_y;
         e->vspeed = 0;
         if (anim_step(e, NULL)) {
+            int scene = e->sub2;
             lick_anim(e, LA_IDLE, 3);
-            dog_enter(e, LICK_IDLE);
+            dog_enter(e, scene ? LICK_HANG : LICK_IDLE);
+            if (scene)
+                e->sub = 4;
+            e->lk_low = 1;
+        }
+        break;
+    case 4: // 16 / 17, the last step (0x80104f20, 0x801050cc): lies there until the script's second signal
+        if (e->trigger) {
+            e->trigger = 0;
+            dog_enter(e, LICK_HEAR);
         }
         break;
     }
@@ -26292,7 +26325,7 @@ ITCM_CODE static void draw_bone(const EnemyType *t, const Enemy *e, int bone)
     }
     if (wing && e->mo_burning) { // dark while they burn (0x1f of 128, 0x80104bb4)
         game_light_dim(31 * 0x1F / 128);
-        game_light_character(e->x, e->y, e->z);
+        light_body(e);
     }
     const uint8_t *scene = e->tint && bone < TINT_PARTS ? part_tints[e->tint - 1].rgb[bone] : NULL;
     if (scene)
@@ -26325,7 +26358,7 @@ ITCM_CODE static void draw_bone(const EnemyType *t, const Enemy *e, int bone)
         }
     }
     if (wing && e->mo_burning)
-        game_light_character(e->x, e->y, e->z);
+        light_body(e);
     if (scene)
         game_light_part(NULL);
     if (tint || red || acid)
@@ -26542,7 +26575,7 @@ static void ivy_vines_draw(int slot, int poly_id, int reserve_vertices, int rese
             break;
         if (b->body_dark)
             game_light_dim(31 - b->body_dark * 31 / 128);
-        glPolyFmt(POLY_ALPHA(31) | cull_models | POLY_ID(poly_id) | game_light_character(o->x, o->y, o->z));
+        glPolyFmt(POLY_ALPHA(31) | cull_models | POLY_ID(poly_id) | light_body(o));
         glPushMatrix();
         glTranslatef32(b->x, b->y, b->z);
         if (b->roll)
@@ -26687,7 +26720,7 @@ static void draw_mirrored(int reserve_vertices, int reserve_polygons)
             ;
         if (GFX_VERTEX_RAM_USAGE + (e->cost_v ? e->cost_v : t->vertices) + reserve_vertices > VERTEX_LIMIT ||
             GFX_POLYGON_RAM_USAGE + (e->cost_p ? e->cost_p : t->polygons) + reserve_polygons > POLYGON_LIMIT ||
-            !game_mirror_begin(e->x, e->y, e->z, 3 + i))
+            !game_mirror_begin(e->x, e->y + (e->pose_valid ? e->pose_ofs[1] : 0), e->z, 3 + i))
             continue;
         if (!e->pose_valid)
             update_pose(e);
@@ -26802,7 +26835,7 @@ void enemy_draw(int reserve_vertices, int reserve_polygons)
         else if (e->charred || (e->body_dark && !is_last(e) && !e->flat_world)) // their own: gm_draw, draw_flat
             game_light_dim((e->charred ? CHARRED_DIM : 31) - e->body_dark * 31 / 128);
         glPolyFmt(POLY_ALPHA(e->em_fade ? e->em_fade : 31) | cull_models | POLY_ID(3 + order[k]) |
-                  game_light_character(e->x, e->y, e->z));
+                  light_body(e));
         if (is_train(e)) {
             gm_draw(t, e);
         } else if (types[e->type].type == TYPE_SUPER_TYRANT && sut.burst) {
@@ -26854,8 +26887,11 @@ void enemy_draw(int reserve_vertices, int reserve_polygons)
         }
         if (legs[order[k]].on)
             draw_legs(t, e, &legs[order[k]]);
-        if (pieces[order[k]].on)
-            draw_piece(t, e, &pieces[order[k]]);
+        if (pieces[order[k]].on) {
+            const Piece *pc = &pieces[order[k]]; // lit where it is, by itself (part flag 0x1000, 0x80026c04)
+            glPolyFmt(POLY_ALPHA(31) | cull_models | POLY_ID(3 + order[k]) | game_light_character(pc->x, pc->y + pc->drop, pc->z));
+            draw_piece(t, e, pc);
+        }
         bursts_draw(e, order[k], 3 + order[k], reserve_vertices, reserve_polygons);
         while (GFX_BUSY)
             ;

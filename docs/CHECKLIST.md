@@ -1,6 +1,6 @@
 # re2ds – checklist of what is still missing
 
-As of 2026-12-30, branch `feature/checklist`. Every room of Leon's disc 1 loads,
+As of 2026-12-31, branch `feature/room-lights`. Every room of Leon's disc 1 loads,
 its scripts run without an unknown opcode or a hang in `tests/script_host.c`, and every enemy type the
 rooms spawn has a handler; nobody has played Leon A through since the enemies were rewritten.
 What is left is mostly details (B) and testing (C); a tick with "not seen in the game yet" means
@@ -69,7 +69,9 @@ Scripts, room and sound:
 - [x] `sce_parts_bomb` / `sce_parts_down` (101, 500): the part flies apart / drops off, turns, bounces and is gone. — `enemy_part_bomb` / `_down`. **Done, not seen in the game yet** (engine-notes.md 1).
 - [x] Members the scripts wrote but nobody kept: flags `0` / `1` (**not drawn**, no shadow, no walls, no bodies), Marvin's change into a zombie in 202 (`6`, `2`), the crows of 109 (`5`), 10B's licker (`0x1d`), a zombie's arms (`0x2a`), Leon's hit lock (`0x2b`). — `game_player_member_set`, `game_object_member_set` (main.c), `enemy_member_set` (enemy.c). **Done, not seen in the game yet** (engine-notes.md 1). The others have no effect here.
 - [x] Only the first part of each sub effect of a room effect is played. — `roomfx_spawn`. Source: engine-notes.md. **M** **Done, not seen in the game yet:** the parts' programs run as on the PS1, scripted effects have the original's size (they were about three times too small); engine-notes.md section 5.
-- [ ] Room lights were not compared with the original side by side. (Models cannot get brighter than their texture, on the PS1 up to twice: counted, it costs over 5 % of the light only at 11C camera 11, 206 camera 11 and 213 camera 8; what one light has over a hardware light's most now comes from light 3, **done, not seen in the game yet**.) — `game_light_character`, main.c. Source: engine-notes.md, Room lights. **S** to compare
+- [x] Room lights compared with the original: characters are lit from the hip (before: from the feet, up to 43 % off), room objects are lit too (before: always at full brightness), a shot, an explosion and the flamethrower light up everybody near for two ticks. **Done**, calculated for all 266 door arrivals (at most 6 % apart) and seen in melonDS. Left: models cannot get brighter than their texture (over 5 % of the light lost only at 11C camera 11, 206 camera 11, 213 camera 8), the alligator's and the G forms' long parts are not lit one by one. — `game_light_character`, `object_light`, `game_flash_light`, main.c. Source: engine-notes.md, Room lights.
+- [x] The first licker (204) and 10B's went hunting as soon as they had landed: on the PS1 they lie low until the scene's second signal, then raise the head and listen. **Done**, seen in melonDS for 204 (`licker_hang`, enemy.c; enemy-others.md 4).
+- [x] At a camera cut Leon could be missing for one picture while the masks were written into the texture memory: now by DMA in the vblank. **Done** (`show_camera_view`, main.c).
 - [ ] No reverb. — sound.c, music.c. Source: engine-notes.md. **L**
 - [x] Every sound played at full volume: the PS1's tones have their own (30 to 127, 125 are silent), weapons get 10 more, a step is by chance a semitone higher, casings sound from where they fall. **Done, not heard in the game yet** (`SoundEntry.volume`, `sound_at`, `leon_step`). See: menu clicks and voices are softer than before, the shots stand out, nothing important is too quiet beside the music.
 - [x] The map's hints where to go next (`st_map_hint`; 301, 304, 30B, 603). **Done** (`game_map_hint`): the upper screen turns to that floor for 12 seconds, the room blinks; Y goes back. See: at the end of these scenes.
@@ -238,4 +240,5 @@ Leon B:
 ## E. Git
 
 - [x] Into `develop`: PR #41 (lockers, puzzles, upper screen), the item window, the stairs; released as PR #44. **Done**
-- [ ] `feature/checklist` (sound volumes, map hints, jumping down) into `develop`, once tested.
+- [x] `feature/checklist` (sound volumes, map hints, jumping down, small effects): PR #45, released as PR #46. **Done**
+- [ ] `feature/room-lights` (room lights, the first licker) into `develop`: tested, pull request open. The object files must be converted again (`tools/build_assets.sh`).

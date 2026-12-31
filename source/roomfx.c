@@ -526,6 +526,14 @@ static Instance *fx_start(int id, int type, int kind, int index, const int32_t l
 
 static int fx_size(int size) { return size ? (size * 64 > 0xFFFF ? 0xFFFF : size * 64) : 4096; }
 
+void roomfx_spawn_state(int state, int id, int type, int32_t x, int32_t y, int32_t z, int size, int dir_re2)
+{
+    const int32_t at[3] = { x, y, z };
+    Instance *n = fx_start(id, type, 0, 0, at, fx_size(size), dir_re2, 0);
+    if (n)
+        n->state = (uint8_t)state;
+}
+
 void roomfx_spawn(int id, int type, int32_t x, int32_t y, int32_t z, int size, int dir_re2)
 {
     const int32_t at[3] = { x, y, z };
@@ -818,6 +826,8 @@ static void run(Instance *n, int handler)
             fx_end(n);
         break;
     case 0x07: // a shot's flash; its sound is played by the shot itself here
+        if (!n->state) // but not the partner's (0x8001db98, 0x8005e3a4)
+            game_flash_light();
         n->type += r->p3;
         fx_step(n, r->p2);
         break;
@@ -865,6 +875,12 @@ static void run(Instance *n, int handler)
     case 0x0D:
         n->flags = FX_ON | FX_SHOWN | FX_ANIMATED | FX_MOVED;
         r->a = 0;
+        break;
+    case 0x0E: // explosions (0x8001e294, 0x80021e90): of them only the light
+    case 0x3E:
+        if (!n->state && (handler == 0x3E || !r->p2))
+            game_flash_light();
+        n->state = 1;
         break;
     case 0x10: // from here on it falls (0x8001eb0c)
         n->floor = game_effect_floor(n->x, n->y, n->z, &inside);
@@ -1059,6 +1075,7 @@ static void run(Instance *n, int handler)
         }
         break;
     case 0x46: // the flamethrower's flame, shorter where it meets something (0x80022b0c)
+        game_flash_light();
         r->p2--;
         if (r->p2 == 0)
             r->ay = -10;
