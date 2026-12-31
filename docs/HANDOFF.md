@@ -33,7 +33,7 @@ Date of writing: 2026-10-20. Repository state: `develop` at the merge of PR #20
    messages, often with screenshots. They test "later"; they asked for autonomous work.
 8. **Everything on disc 1 for Leon A and B is ported**: rooms, doors, items, scripts, all
    enemies and bosses, the partner, weapons, saving, map, options, movies, music, title screen,
-   ending with rank and rewards, 4th Survivor and Tofu. Missing: Claire's disc;
+   ending with rank and rewards, 4th Survivor and Tofu. Claire (disc 2) is begun (engine-notes section 13);
    docs/CHECKLIST.md is the list that is kept up to date. Most of it was **not seen in the
    game yet**.
 9. **Build:** `make DEVKITPRO=/opt/devkitpro DEVKITARM=/opt/devkitpro/devkitARM` in `re2ds/`.
@@ -761,12 +761,12 @@ Specific risks:
    him, keys shake them off. Those on him are drawn with his parts (`enemy_draw_clinging`).
 9. Lickers and spiders on walls and ceilings are ported (`docs/enemy-others.md` sections 4
    and 5) but not tested on the DS yet; the spiders' poison flies (`spider_spit`).
-10. Grenade launcher, bowgun, spark shot (Claire's) not in `weapons[]`.
+10. Claire's weapons: ported, engine-notes section 13; not played by hand yet.
 11. Ending: the movie, the picture and the results (rank, time, saves) are ported
     (`ending.c`, engine-notes section 8); the rewards and the clear data (Leon's other
     scenario; a slot with `saves == 0`) too,
     the extra modes (engine-notes section 8, "The extra modes"; `make DEBUG_HEAP=1` offers them at
-    NEW GAME). Claire: none.
+    NEW GAME). Claire: chosen at NEW GAME, engine-notes section 13.
 12. Ada model looks odd — confirmed identical to disc data; no change needed.
 
 ---

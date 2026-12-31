@@ -38,6 +38,7 @@ int32_t game_effect_floor(int32_t x, int32_t y, int32_t z, int *inside) { (void)
 void game_flash_light(void) { }
 void game_texture_wait(int bytes) { (void)bytes; }
 int game_flame_hits(int32_t x, int32_t y, int32_t z, int dir) { (void)x; (void)y; (void)z; (void)dir; return 0; }
+int game_grenade_hits(int32_t x, int32_t y, int32_t z, int dir, int weapon, int burst) { (void)x; (void)y; (void)z; (void)dir; (void)weapon; (void)burst; return 0; }
 int game_effect_touches(int32_t x, int32_t y, int32_t z, int r) { (void)x; (void)y; (void)z; (void)r; return 0; }
 // owner kind 4: something that walks along x and is turned by 90 degrees
 static int now;

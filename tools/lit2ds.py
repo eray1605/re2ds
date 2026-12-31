@@ -29,7 +29,7 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
     count = 0
     for name in sorted(os.listdir(rdt_dir)):
-        m = re.fullmatch(r"ROOM(\d)([0-9A-F]{2})0\.RDT", name)
+        m = re.fullmatch(r"ROOM(\d)([0-9A-F]{2})[01]\.RDT", name)
         if not m:
             continue
         d = open(os.path.join(rdt_dir, name), "rb").read()

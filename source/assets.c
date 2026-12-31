@@ -1,6 +1,7 @@
 // re2ds - loading converted data from NitroFS
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <nds/arm9/decompress.h>
 
@@ -10,7 +11,6 @@ int (*asset_low)(void);
 
 #ifdef DEBUG_HEAP
 #include <malloc.h>
-#include <string.h>
 #include <unistd.h>
 char asset_failed[48];
 uint32_t heap_low = 0xFFFFFFFF;
@@ -69,9 +69,30 @@ void *asset_alloc(uint32_t size)
     return data;
 }
 
+int asset_claire;
+
+FILE *asset_open(const char *path)
+{
+    if (asset_claire && !strncmp(path, "nitro:/", 7)) {
+        char hers[80];
+        snprintf(hers, sizeof(hers), "nitro:/claire/%s", path + 7);
+        FILE *f = fopen(hers, "rb");
+        if (f) {
+            fseek(f, 0, SEEK_END);
+            long size = ftell(f);
+            fseek(f, 0, SEEK_SET);
+            if (size > 0)
+                return f;
+            fclose(f);
+            return NULL;
+        }
+    }
+    return fopen(path, "rb");
+}
+
 void *asset_load(const char *path, uint32_t *size_out)
 {
-    FILE *f = fopen(path, "rb");
+    FILE *f = asset_open(path);
     if (!f) {
         asset_missing(path);
         return NULL;

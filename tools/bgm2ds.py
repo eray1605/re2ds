@@ -210,8 +210,8 @@ def table(exe_path, init_path, dst):
     o = 0x800a0110 - 0x80010000 + 0x800
     firsts = list(exe[o:o + 7])
     rooms = 141
-    # a state of 1772 bytes per game: 0 Leon A, 2 Leon B, 4 the extra modes (1 and 3 are Claire's)
-    pairs = b"".join(init[1772 * k + 0x22C:1772 * k + 0x22C + 2 * rooms] for k in (0, 2, 4))
+    # a state of 1772 bytes per game: Leon A, Claire A, Leon B, Claire B, the extra modes
+    pairs = b"".join(init[1772 * k + 0x22C:1772 * k + 0x22C + 2 * rooms] for k in range(5))
     open(dst, "wb").write(bytes([len(firsts)]) + bytes(firsts) + struct.pack("<H", rooms) + pairs)
     print(f"{dst}: {rooms} rooms, stage starts {firsts}")
 

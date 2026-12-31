@@ -583,6 +583,27 @@ void roomfx_throw(int id, int first, int row, int32_t x, int32_t y, int32_t z, i
     }
 }
 
+void roomfx_spawn_turned(int id, int type, int kind, int index, const int32_t local[3], int size, int dir_re2,
+                         const int16_t turn[3])
+{
+    Instance *n = fx_start(id, type, kind, index, local, fx_size(size), dir_re2, 0);
+    if (n)
+        memcpy(n->turn, turn, sizeof(n->turn));
+}
+
+void roomfx_grenade(int weapon, int kind, int index, const int32_t local[3], int size, int dir_re2,
+                    const int16_t speed[3], int falls)
+{
+    Instance *n = fx_start(2, 0x0C, kind, index, local, fx_size(size), dir_re2, 0);
+    if (!n)
+        return;
+    n->state = (uint8_t)(weapon - 0x09);
+    n->rec.vx = speed[0];
+    n->rec.vy = speed[1];
+    n->rec.vz = speed[2];
+    n->rec.ax = (int8_t)-falls;
+}
+
 // The axes of a turned quad (0x80072f34): RotMatrix of its angles, Rx * Ry *
 // Rz, in the owner's frame.
 static void turn_axes(const Instance *n, float out[2][3])
@@ -788,6 +809,70 @@ static int in_a_box(const Instance *n)
 
 static void fx_tick_one(Instance *n);
 
+// The grenades' bursts (0x800205fc, 0x800208fc, 0x80020f88), a step a tick; r->w18 counts them,
+// n->bounce: it met somebody or its time was up (the entry's flag 0x80), so not on a wall or the floor
+static void fx_burst(Instance *n, int kind)
+{
+    static const uint8_t sound[3] = { 0x11, 0x12, 0x13 };
+    Record *r = &n->rec;
+    int step = r->w18++;
+    if (step == 0) {
+        r->a = 0;
+        r->b = (uint8_t)(0x2F + kind);
+        n->flags = FX_ON | (kind == 1 ? 0 : FX_OWN_WAY) | (kind == 2 ? FX_ANIMATED | FX_MOVED : 0);
+        game_casing_sound(sound[kind], n->x, n->y, n->z);
+        game_grenade_hits(n->x, n->y, n->z, n->dir, 0x09 + kind, n->bounce ? 1 : 2);
+    }
+    switch (kind) {
+    case 0:
+        if (step == 0) {
+            fx_here(n, 3, 0x1F, 0x1700, 0);
+            fx_here(n, 4, 0x0C, 0x1F00, 0);
+            fx_here(n, 4, 0x1D, 0x1700, 0);
+        } else if (step == 4) {
+            fx_here(n, 4, 0x15, 0x2700, 0);
+            fx_end(n);
+        }
+        break;
+    case 1:
+        if (step) {
+            fx_end(n);
+            break;
+        }
+        fx_here(n, 4, 0x0C, 0x2800, 0);
+        fx_here(n, 4, 0x1D, 0x2700, 0);
+        for (int k = 0; k < 3 && !n->bounce; k++) { // three fires creep on along the floor
+            Instance *c = fx_here(n, 5, 5, 0x1C00 + rnd() % 8 * 0x300, n->dir + (k == 1 ? 400 : k == 2 ? -400 : 0) + rnd() % 40);
+            if (c) {
+                c->rec.vx += rnd() % 25;
+                c->rec.ay += rnd() % 8;
+                c->bounce = 1; // it burns who comes near
+            }
+        }
+        break;
+    default:
+        if (step == 0) { // it sinks on, invisible, and leaves clouds behind
+            r->ax = -23;
+            r->ay = 0;
+            r->vx = 0;
+            r->vy = 240;
+            fx_here(n, 3, 0x0F, 0x2000, n->dir);
+            fx_here(n, 4, 0x0C, 0x2000, n->dir);
+            fx_here(n, 4, 0x1D, 0x1800, n->dir);
+        } else if (step == 1) {
+            fx_here(n, 3, 0x1F, 0x2000, n->dir);
+        } else if (step == 2) {
+            fx_here(n, 3, 0x14, 0x2000, n->dir);
+        } else if (step == 3) {
+            fx_here(n, 4, 0x0D, 0x2800, n->dir);
+        } else {
+            fx_here(n, 3, 0x0F, 0x2000, n->dir);
+            fx_end(n);
+        }
+        break;
+    }
+}
+
 static void run(Instance *n, int handler)
 {
     Record *r = &n->rec;
@@ -890,7 +975,39 @@ static void run(Instance *n, int handler)
         r->a = r->next;
         r->b = 0x05;
         break;
+    case 0x0F: // ... it flies (0x8001e780)
+        level = game_effect_water(n->x, n->z);
+        if (level && level < n->y) {
+            fx_here(n, 0x1A, 5, 0x1C00, n->dir);
+            run(n, r->p2 + n->state);
+            break;
+        }
+        r->next--;
+        if (game_grenade_hits(n->x, n->y, n->z, n->dir, 0x09 + n->state, 0) || !r->next) {
+            n->bounce = 1;
+            run(n, r->p2 + n->state);
+        } else if (in_a_box(n)) { // a step and a third back
+            n->moved[0] -= r->vx + r->vx / 3;
+            n->moved[1] -= r->vy + r->vy / 3;
+            n->moved[2] -= r->vz + r->vz / 3;
+            place(n);
+            run(n, r->p3 + n->state);
+        }
+        break;
+    case 0x11: // a grenade leaves the launcher (0x8001eb7c); state: its kind
+        n->flags = FX_ON | FX_SHOWN | FX_BLENDED | FX_OWN_WAY | FX_ANIMATED | FX_MOVED;
+        n->tpage |= 0x20;
+        set_frame(n, 18);
+        r->a = 0x16;
+        r->b = 0x0F;
+        r->next = n->state ? 15 : 10 + rnd() % 3;
+        run(n, 0x0F);
+        break;
     case 0x13: // a fire: grows, burns down, is out (0x8001eca4)
+        if (n->bounce && r->w22 < 16)
+            r->w22++;
+        else if (n->bounce && r->sx > 4096 && game_grenade_hits(n->x, n->y - 100, n->z, n->dir, 0x0A, 3)) // 0x80020118
+            run(n, 0x32);
         if (n->state == 3) {
             if (n->time) {
                 n->time--;
@@ -920,6 +1037,9 @@ static void run(Instance *n, int handler)
             r->p2--;
         }
         break;
+    case 0x16: // a grenade's smoke (0x8001f018)
+        fx_here(n, 3, 0x0B, n->size * 150 / 100, 0);
+        break;
     case 0x17: // the rocket's smoke
         fx_here(n, 3, 0x0A, 0x1800, 0);
         break;
@@ -937,6 +1057,42 @@ static void run(Instance *n, int handler)
     case 0x19: // water puts it out
         if (under_water(n))
             fx_end(n);
+        break;
+    case 0x1B: // a flame grenade's fire is thrown out (0x8001f480)
+        n->flags = FX_ON | FX_SHOWN | FX_BLENDED | FX_ANIMATED | FX_MOVED;
+        n->tpage |= 0x20;
+        set_frame(n, rnd() % 3);
+        n->floor = game_effect_floor(n->x, n->y, n->z, &inside);
+        r->a = 0x3A;
+        r->b = 0x1C;
+        n->state = 2;
+        n->time = 8 + rnd() % 3;
+        break;
+    case 0x1C: // ... falls: p2 on the floor, p3 at a wall (0x8001f5b4)
+        if (under_water(n)) {
+            fx_end(n);
+            break;
+        }
+        if (r->vx < 0)
+            r->ax = 0, r->vx = 0;
+        level = game_effect_floor(n->x, n->y - 900, n->z, &inside);
+        if (level < n->y)
+            run(n, r->p2);
+        else if (inside)
+            run(n, level == n->floor ? r->p3 : r->p2);
+        else
+            n->floor = level;
+        break;
+    case 0x1D: // ... and creeps on, smaller ones behind it (0x8001f740)
+        if (r->vx <= 0)
+            r->ax = 0, r->vx = 0;
+        else if (r->vx > 60 && r->p2 % 15 == 0)
+            if ((c = fx_here(n, 5, 4, n->size * 4 / 5, n->dir)))
+                c->bounce = 1;
+        r->p2++;
+        game_effect_floor(n->x, n->y - 100, n->z, &inside);
+        if (inside)
+            run(n, r->p3);
         break;
     case 0x1E:
         fx_step_random(n);
@@ -1021,6 +1177,27 @@ static void run(Instance *n, int handler)
         r->vz = rnd() % 4 * 3;
         game_casing_sound(r->w18 & 0xFF, n->x, n->y, n->z);
         break;
+    case 0x2E: // a flame grenade's fire on the floor (0x80020520)
+        r->ay = 0;
+        r->vy = 0;
+        r->p2 = 0;
+        r->a = 0x13;
+        r->b = 0x1D;
+        r->vx = 180;
+        r->ax = (int8_t)(-10 - rnd() % 11);
+        n->time = 38 + rnd() % 8;
+        break;
+    case 0x2F: // a grenade bursts
+    case 0x30:
+    case 0x31:
+        fx_burst(n, handler - 0x2F);
+        break;
+    case 0x32: // the fire is at a wall (0x80021330)
+        r->p2 = 0x40;
+        r->p3 = 0;
+        r->ax = 0;
+        r->vx = 0;
+        break;
     case 0x33: // a splash of vomit
         fx_here(n, 3, 0x0F, 0x1400, 0);
         fx_end(n);
@@ -1041,6 +1218,13 @@ static void run(Instance *n, int handler)
         fx_step_random(n);
         n->state = 2;
         n->time = rnd() % 4 + 10;
+        break;
+    case 0x40: // ... on the floor below it (0x8002204c)
+        r->ay = 0;
+        r->vy = 0;
+        r->p2 = 0;
+        n->moved[1] += n->floor - n->y;
+        r->b = 0;
         break;
     case 0x41: // now and then, a little different in size (0x80022098)
         if (!r->p3) {

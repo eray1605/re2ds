@@ -48,7 +48,9 @@ Playable from the opening movie through Leon's disc 1 rooms:
   the options in `re2ds.cfg` beside it.
 
 Much of this is tested on the PC only and not yet played through; [docs/CHECKLIST.md](docs/CHECKLIST.md)
-lists what is missing or to be checked. Not there (see [ROADMAP.md](ROADMAP.md)): Claire's disc.
+lists what is missing or to be checked. Claire (disc 2)
+can be chosen at NEW GAME once her disc is converted, but she is only begun: see
+[ROADMAP.md](ROADMAP.md).
 
 ## Repository layout
 
@@ -143,6 +145,13 @@ while you type it.
 
 ```bash
 tools/build_assets.sh build/disc1
+```
+
+Claire, if you have disc 2 as well (about 110 MB more; without it the game is Leon's alone):
+
+```bash
+python3 -I tools/extract_psx_iso.py "/mnt/c/Users/YourName/Downloads/Resident Evil 2 (Europe) (Disc 2) (Track 1).bin" build/disc2
+tools/build_claire.sh build/disc2
 ```
 
 **5. Build the ROM:**

@@ -283,8 +283,8 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
     matrices in the matrix stack from slot 16 on.
   - Enemies come from CDEMD2.EMS while she is played (table `0x800947a4`): other moves to hold her for
     `0x10`, `0x12`, `0x13`, `0x1f`, `0x20`, `0x26`, `0x29`, all else the same bytes (`emXX_a.bin`).
-  - Hunk (`0x0c`) and To-fu (`0x0d`): section 8, "The extra modes". Not ported: Claire and Sherry
-    (types 1, 3 …, `0x0f`); their models are not converted.
+  - Hunk (`0x0c`) and To-fu (`0x0d`): section 8, "The extra modes". Claire and Sherry (types 1, 3 …,
+    `0x0f`): section 13.
 - **Slots** (`0x800cc638`, 4 bytes each: item, count, half; their number `0x800cc2a8`): 8, and 10 once
   flag 8:`0x3f` is set (room 214, 60F). The status screen sets the 10 each time it opens
   (`0x80063fc4`) without asking who is played; `FUN_8006448c` sets 8 for Ada and brings Leon's back.
@@ -307,7 +307,7 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
     went into the box is no longer in hand. DS more: two small slots, or two of the box, change places.
   - Combining (`0x80066824`, tables behind `0x800a1df0`: with, operation, result, picture): the result
     is in the slot chosen first. 4 parts (full magazine) and herbs, 5 / 6 ammunition, 7 / 8 the
-    grenade launcher's other rounds, 9 / 10 chemicals (the last four not ported: Claire's).
+    grenade launcher's other rounds, 9 / 10 chemicals (section 13).
   - Older saves have a large weapon in one slot and gaps: `inventory_tidy` at the load, and when Leon
     gets his things back; what finds no room goes to the item box.
 - **Members** (`0x8005202c` set, `0x800522cc` get), Leon's as anybody's: 0–1 `obj+0` / `+2`, 2–5
@@ -550,7 +550,8 @@ digits 1-6 (safe of 20B), 3 Up / Down (switches of 213), 4 Left / Right / Cancel
 Original (clothes of 208), 6 Machine Gun / Side Pack (214). `0x20` and `0x40` are the sounds. The
 answer's number, from 0, is the low nibble of the message state (`0x8002ff18`) = flags `0x1C`-`0x1F`
 of array 11 (`0x800de0c4`), `0x1F` the lowest bit (yes / no: set = no; `FUN_8004e2ac`). Only button
-`0x1000` answers. **DS:** `\v` and the number; `msgtop.c` draws 1-6 as buttons for the pen, B takes
+`0x1000` answers, with the sound 6 (select), for the second answer 5 (back), and only where the text
+has `0x20` / `0x40` or for the system's own (`0x8002fcfc`); **DS:** always. `\v` and the number; `msgtop.c` draws 1-6 as buttons for the pen, B takes
 the answer that says no if there is one. The safe: 2236. The panel: from 0, up +36 (at most 100),
 down -14 (at least 0), 80 is right, so the order counts and the script asks switch by switch;
 `menu_message_lever` frames the one asked about, which the pen can push or tap.
@@ -764,6 +765,11 @@ for the disc: a crate falling into water works out twelve places round it (`0x80
 no effect there, so the PS1 shows no splash; the AOT that moves what stands in it (type 8,
 `0x8004e1f0`) and object flag `0x200` (pushed out of Leon, `0x80033c70`) are used by no room, and
 306's lifts move their crates by script (`speed_set`, `add_speed`).
+
+**Easier to see (DS only).** The things to take are drawn in full light as on the PS1, yet a ribbon is
+4 x 3 pixels of the DS's picture. Their middle tones are up to half brighter (`item_colours`), and each
+one drawn shows a small star every three seconds (`draw_glints`, `effect_glint`), not in scenes. The 27
+of 166 without a model (in lockers, on bodies, in the picture) have none, or it would tell where to look.
 
 ## 5. Effect sprites (ESP)
 
@@ -1168,7 +1174,7 @@ and the two parts of a sub piece (`0x800cf118`, `0x800cf120`).
   with a mode other than 0 it fades out (90 frames). Leaving for another piece fades
   everything out over 90 frames (`FUN_800561a8` → `FUN_80056c20`). The starting table is one of
   five in INIT_TBL.DAT (1772 bytes each: Leon A, Claire A, Leon B, Claire B, the extra modes); Leon's
-  B differs from his A in 26 rooms. `bgm_table.bin` has 0, 2 and 4, `music_table_reset` picks.
+  B differs from his A in 26 rooms. `bgm_table.bin` has all five, `music_table_reset` picks.
 - `SUB_xx.BGM` holds two sequences (the first at offset 0) and one VAB; the last 16 bytes give
   VB, VH, the second sequence, 0 (`FUN_80056828`). 47 of the 141 table entries name one
   (ambience and stingers: 104, 106, 108, 204, 206, 213, ...). The file index tables are
@@ -1257,3 +1263,45 @@ when its DS volume (0..2047) comes to 0, or below 1/128.
   largest block, least so far (KB); vertices and polygons now and the most of the room;
   milliseconds of work now, the most, and the longest pass; the last file that failed (also on
   the emulator's debug output, with the reason).
+
+## 13. Disc 2: Claire (SLES-10972, December 2026)
+- **What differs.** `COMMON` (but for the stage programs) is the same bytes as on disc 1. Both have the
+  same 125 rooms; 21 RDTs are identical, 104 differ (`PL1/RDT/ROOMsss1.RDT`), with the same script
+  opcodes. The program is the same one, moved: code by -24 / -28 / +20 / +48 bytes in stretches, the
+  data from about `0x80092700` on by -104. `tools/exe_disc2.py` puts 104 bytes back in, so that the
+  converters' table addresses hold (pointers inside the tables stay 104 lower). Real differences in the
+  code: flag 1:0 set at the start (`0x8002baa0`), file numbers, the enemy table (CDEMD1 at `0x80093cb0`),
+  the lighter's flag 3:`0xa2` (not there), the rookie file `0x18` with pages of its own (`0x80065a70`).
+- **Files.** `tools/build_claire.sh` converts the disc like Leon's and keeps only the files that differ,
+  under Leon's names in `nitrofiles/claire/` (`tools/claire_overlay.py`; an empty file: he has one, she
+  has none). `asset_open` (assets.c) looks there first while `asset_claire` is set (`game_of`, main.c:
+  before the first file of a new or loaded game). Without the folder NEW GAME does not ask who.
+- **Her things** (row 1 of `0x800a12b4`): the Hand Gun (item 3) with 13 rounds, the knife, the lockpick
+  (`0x30`) in slot 10. Sherry (row 1 of `0x800a139c`): a spray, item `0x31` in slot 10.
+- **The lockpick** opens a locked drawer when there is no Small Key, after the same question, and stays.
+- **Types**: 1 Claire (PL01), 3 with the side pack (PL03), 5 / 7 the same two with another picture, 9
+  other clothes (PL09), `0x0f` Sherry. Weapon sets PL01Wnn for all the odd ones; with moves in them: 00,
+  01, 03, 09-0F, 11, 12.
+- **Start**: the same places as Leon's, A in 100, B in 104; music tables 1 and 3; portraits of ST1.TIM.
+- **Enemies** in her scripts beyond Leon's: types `0x42`, `0x4b`, and `0x45` (Sherry, 56 spawns) where he
+  has `0x41` (Ada).
+- **Movies**: hers are shown for OPN1ST, R108, R204, R700, R703. OPN2ND, OPN2NDR and R408 (his R409)
+  differ from his in one stretch of pictures, the ending (R704) in its first half: his are shown.
+- **Her weapons** (`weapons[]`, main.c; the shapes of their hits and what the enemies do were there):
+  - *Grenade launcher* (9 explosive, `0x0a` flame, `0x0b` acid; start `0x8004154c`, `0x80041930`,
+    `0x80041a60`). Key 1 of the shot: effect 2 type `0x0c` out of the hand, moving along the hand's axes;
+    nine sends five small ones. Handlers (`run`, roomfx.c): `0x11` leaves the launcher, `0x0f` flies (hits
+    1000 above and below itself; ends after 15 ticks, the small ones after 10-12), `0x16` its smoke, `0x2f`
+    / `0x30` / `0x31` bursts, `0x1b`-`0x1d`, `0x2e`, `0x32`, `0x40` the flame's fires on the floor, which
+    burn (weapon `0x0a` from far). `game_grenade_hits` has the boxes. It is only loaded in the menu
+    (`0x80040358`); with the last round gone it stays open (key 8).
+  - *Bow gun* (`0x0c`; `0x80042810`, search `0x80042ae8`, flight `0x80042c60`): three rounds and three bolts
+    a shot, 800 a tick; for ten ticks each turns to the nearest enemy ahead (within 10000, the outer two
+    3000). 20 ticks in a wall, 75 in an enemy. DS: thin untextured rods.
+  - *Colt S.A.A.* (`0x0d`; `0x80041be0`): a handgun with its effects on key 2.
+  - *Spark Shot* (`0x0e`; `0x80044b7c`): straight only. Its first move is a beam ahead of 19 pieces, or, with
+    somebody in its shape, a second round and move 11: lightning to that one's middle (effect 6).
+  - *Mixing* (operations 7-10): another kind of rounds changes places with what is loaded (the weapon's
+    item is the rounds' - 15); a chemical makes six grenades into flame (`0x24`) or acid (`0x25`) rounds.
+  - Left out: a bolt's drops of blood while it sticks, zombies melting from acid (enemy-zombie.md 7).
+- **Not ported**: Sherry as a partner and as the player, message 8 "I can't leave Sherry alone".
