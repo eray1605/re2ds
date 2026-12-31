@@ -39,6 +39,7 @@ static inline void glRotateZi(int a) { (void)a; }
 typedef struct { int m[12]; } m4x3;
 static inline void glMultMatrix4x3(const m4x3 *m) { (void)m; }
 static inline void glStoreMatrix(int i) { (void)i; }
+static inline void glRestoreMatrix(int i) { (void)i; }
 #define GL_TEXTURE 3
 #define GL_MODELVIEW 2
 static inline void glMatrixMode(int m) { (void)m; }

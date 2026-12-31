@@ -8415,6 +8415,20 @@ static void arm_bone(const Enemy *e, int bone, int32_t *x, int32_t *y, int32_t *
     bone_point(e, bone, NULL, x, y, z);
 }
 
+static void bone_turn(int32_t r[3][3], const int16_t *rot, int32_t out[3][3]) // out = r * Rx * Ry * Rz
+{
+    int32_t cx = cosLerp(rot[0]), sx = sinLerp(rot[0]), cy = cosLerp(rot[1]), sy = sinLerp(rot[1]);
+    int32_t cz = cosLerp(rot[2]), sz = sinLerp(rot[2]);
+    int32_t q[3][3] = {
+        { (cy * cz) >> 12, (-cy * sz) >> 12, sy },
+        { (cx * sz + ((sx * sy) >> 12) * cz) >> 12, (cx * cz - ((sx * sy) >> 12) * sz) >> 12, (-sx * cy) >> 12 },
+        { (sx * sz - ((cx * sy) >> 12) * cz) >> 12, (sx * cz + ((cx * sy) >> 12) * sz) >> 12, (cx * cy) >> 12 },
+    };
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+            out[i][j] = (r[i][0] * q[0][j] + r[i][1] * q[1][j] + r[i][2] * q[2][j]) >> 12;
+}
+
 // The joint of bone (or a point in its own frame) relative to the character's
 // place, unturned: the skeleton of m in the pose rot (bone b's turn at
 // rot[3 b], bones beyond max use bone 0's) with the root at ofs.
@@ -8436,19 +8450,8 @@ static void chain_point(const Model *m, const int16_t *rot_all, int max, const i
             t[j] += (r[j][0] * p[0] + r[j][1] * p[1] + r[j][2] * p[2]) >> 12;
         if (c == 0 && !local)
             break; // the joint itself: its own turn does not move it
-        const int16_t *rot = rot_all + 3 * (b < max ? b : 0);
-        int32_t cx = cosLerp(rot[0]), sx = sinLerp(rot[0]), cy = cosLerp(rot[1]), sy = sinLerp(rot[1]);
-        int32_t cz = cosLerp(rot[2]), sz = sinLerp(rot[2]);
-        // Rx * Ry * Rz
-        int32_t q[3][3] = {
-            { (cy * cz) >> 12, (-cy * sz) >> 12, sy },
-            { (cx * sz + ((sx * sy) >> 12) * cz) >> 12, (cx * cz - ((sx * sy) >> 12) * sz) >> 12, (-sx * cy) >> 12 },
-            { (sx * sz - ((cx * sy) >> 12) * cz) >> 12, (sx * cz + ((cx * sy) >> 12) * sz) >> 12, (cx * cy) >> 12 },
-        };
         int32_t nr[3][3];
-        for (int i = 0; i < 3; i++)
-            for (int j = 0; j < 3; j++)
-                nr[i][j] = (r[i][0] * q[0][j] + r[i][1] * q[1][j] + r[i][2] * q[2][j]) >> 12;
+        bone_turn(r, rot_all + 3 * (b < max ? b : 0), nr);
         memcpy(r, nr, sizeof(r));
         if (c == 0)
             for (int j = 0; j < 3; j++)
@@ -25606,21 +25609,75 @@ static void draw_piece(const EnemyType *t, const Enemy *e, const Piece *pc)
     glPopMatrix(1);
 }
 
+// Parts with flag 0x1000 are lit where each of them is, not where part 0 is (0x80026c04: the part's
+// own +0x5c): all of the alligator's (0x801005a4) and the legs left standing (0x80106cf8).
+static struct {
+    const Enemy *e;             // whose parts are drawn so now
+    uint32_t parts, format;     // glPolyFmt without its lights
+    int dim;
+    int32_t at[POSE_BONES][3];  // where each part is
+} apart;
+
+// e's parts are lit one by one from now on, until apart.e is NULL. The places as bone_point has them,
+// all in one pass: a part comes after the one it hangs on.
+static void lit_apart(const EnemyType *t, const Enemy *e, uint32_t parts, uint32_t format, int dim)
+{
+    static int32_t turn[POSE_BONES][3][3];
+    static const int32_t none[3][3] = { { 4096, 0, 0 }, { 0, 4096, 0 }, { 0, 0, 4096 } };
+    const Model *m = &t->model;
+    int bones = m->header->num_bones, bend = is_alligator(e);
+    int32_t c = cosLerp(e->dir), s = sinLerp(e->dir);
+    if (bones > POSE_BONES)
+        return;
+    for (int b = 0; b < bones; b++) {
+        const ModelBone *bone = &m->bones[b];
+        int32_t (*r)[3] = turn[b], (*up)[3] = bone->parent < 0 ? (int32_t (*)[3])none : turn[bone->parent];
+        int32_t p[3] = { bone->pos[0], bone->pos[1], bone->pos[2] }, *at = apart.at[b];
+        if (bone->parent < 0)
+            for (int k = 0; k < 3; k++)
+                p[k] = e->pose_ofs[k];
+        for (int k = 0; k < 3; k++)
+            at[k] = ((up[k][0] * p[0] + up[k][1] * p[1] + up[k][2] * p[2]) >> 12) +
+                    (bone->parent < 0 ? 0 : apart.at[bone->parent][k]);
+        int16_t rot[3] = { e->pose_rot[b][0], e->pose_rot[b][1], e->pose_rot[b][2] };
+        if (bend && (b == 6 || b == 7))
+            rot[2] = (rot[2] + e->ag_bend[b - 6] * 8) & 32767; // as draw_bone
+        bone_turn(up, rot, r);
+    }
+    for (int b = 0; b < bones; b++) {
+        int32_t x = apart.at[b][0], z = apart.at[b][2];
+        apart.at[b][0] = e->x + ((c * x + s * z) >> 12);
+        apart.at[b][1] += e->y;
+        apart.at[b][2] = e->z + ((-s * x + c * z) >> 12);
+    }
+    apart.e = e;
+    apart.parts = parts;
+    apart.format = format;
+    apart.dim = dim;
+}
+
 // The legs left standing: the zombie's model in their pose from key 20,
 // all but parts 1-7 left out.
-static void draw_legs(const EnemyType *t, const Enemy *e, const Legs *l)
+static void draw_legs(const EnemyType *t, const Enemy *e, const Legs *l, uint32_t format, int dim)
 {
     Enemy g = *e;
     memcpy(g.pose_rot, l->rot, sizeof(l->rot));
     memcpy(g.pose_ofs, l->ofs, sizeof(l->ofs));
     g.hide_bones = (uint16_t)~LEG_BONES;
     g.flinch = 0;
+    g.x = l->x;
+    g.y = l->y;
+    g.z = l->z;
+    g.dir = l->dir;
+    g.roll = g.tilt = 0;
+    lit_apart(t, &g, LEG_BONES, format, dim);
     glPushMatrix();
     glTranslatef32(l->x, l->y, l->z);
     glRotateYi(l->dir);
     for (int b = 0; b < t->model.header->num_bones; b++)
         if (t->model.bones[b].parent < 0)
             draw_bone(t, &g, b);
+    apart.e = NULL;
     glPopMatrix(1);
 }
 
@@ -26246,6 +26303,24 @@ static void fallen(Enemy *e, int i)
     }
 }
 
+// A light set while a part's matrix is current: its direction goes through the current matrix, so the
+// camera's, kept here for the enemies' drawing, stands in for that long. (Skins use slots 16 on.)
+#define CAMERA_SLOT 30
+static int light_from_camera(const Enemy *e, const int32_t *at)
+{
+    glPushMatrix();
+    glRestoreMatrix(CAMERA_SLOT);
+    int bits = at ? game_light_character(at[0], at[1], at[2]) : light_body(e);
+    glPopMatrix(1);
+    return bits;
+}
+
+static void light_part_alone(const Enemy *e, int bone)
+{
+    game_light_dim(apart.dim);
+    glPolyFmt(apart.format | light_from_camera(e, apart.at[bone]));
+}
+
 // the moth's burnt wings: meshes 13-16 (em2ds.py keeps them as roots of their own), drawn
 // in place of parts 3-6 once they are burnt off (0x80103060)
 #define MO_STUMP_FIRST 13
@@ -26325,8 +26400,10 @@ ITCM_CODE static void draw_bone(const EnemyType *t, const Enemy *e, int bone)
     }
     if (wing && e->mo_burning) { // dark while they burn (0x1f of 128, 0x80104bb4)
         game_light_dim(31 * 0x1F / 128);
-        light_body(e);
+        light_from_camera(e, NULL);
     }
+    if (apart.e == e && (apart.parts >> bone & 1))
+        light_part_alone(e, bone);
     const uint8_t *scene = e->tint && bone < TINT_PARTS ? part_tints[e->tint - 1].rgb[bone] : NULL;
     if (scene)
         game_light_part(scene);
@@ -26358,7 +26435,7 @@ ITCM_CODE static void draw_bone(const EnemyType *t, const Enemy *e, int bone)
         }
     }
     if (wing && e->mo_burning)
-        light_body(e);
+        light_from_camera(e, NULL);
     if (scene)
         game_light_part(NULL);
     if (tint || red || acid)
@@ -26826,14 +26903,17 @@ void enemy_draw(int reserve_vertices, int reserve_polygons)
             continue; // a cheaper one further back may still fit
         if (!e->pose_valid)
             update_pose(e);
+        glStoreMatrix(CAMERA_SLOT);
+        int dim = 31;
         if (is_vine(e) && e->state == IV_BURN) // its parts darken 1 a frame (0x80102048): 128 to 0
-            game_light_dim(e->timer2 > 0 ? e->timer2 * 31 / 4096 : 0);
+            dim = e->timer2 > 0 ? e->timer2 * 31 / 4096 : 0;
         else if (types[e->type].type == TYPE_SUPER_TYRANT && sut.dark)
-            game_light_dim(15); // 0x40 of 128
+            dim = 15; // 0x40 of 128
         else if (is_alligator(e) && alg.light)
-            game_light_dim(alg.light * 31 / 4096);
+            dim = alg.light * 31 / 4096;
         else if (e->charred || (e->body_dark && !is_last(e) && !e->flat_world)) // their own: gm_draw, draw_flat
-            game_light_dim((e->charred ? CHARRED_DIM : 31) - e->body_dark * 31 / 128);
+            dim = (e->charred ? CHARRED_DIM : 31) - e->body_dark * 31 / 128;
+        game_light_dim(dim);
         glPolyFmt(POLY_ALPHA(e->em_fade ? e->em_fade : 31) | cull_models | POLY_ID(3 + order[k]) |
                   light_body(e));
         if (is_train(e)) {
@@ -26878,15 +26958,18 @@ void enemy_draw(int reserve_vertices, int reserve_polygons)
             shapes_draw(t);
             if (t->shapes && bk.body)
                 glScalef32(bk.body, bk.body, bk.body);
+            if (is_alligator(e))
+                lit_apart(t, e, ~0u, POLY_ALPHA(31) | cull_models | POLY_ID(3 + order[k]), dim);
             for (int b = 0; b < t->model.header->num_bones; b++)
                 if (t->model.bones[b].parent < 0)
                     draw_bone(t, e, b);
+            apart.e = NULL;
             glPopMatrix(1);
             if (e->state == G1_IMPLANT && g1_scene(e))
                 g1_embryo_draw(t, e);
         }
         if (legs[order[k]].on)
-            draw_legs(t, e, &legs[order[k]]);
+            draw_legs(t, e, &legs[order[k]], POLY_ALPHA(31) | cull_models | POLY_ID(3 + order[k]), dim);
         if (pieces[order[k]].on) {
             const Piece *pc = &pieces[order[k]]; // lit where it is, by itself (part flag 0x1000, 0x80026c04)
             glPolyFmt(POLY_ALPHA(31) | cull_models | POLY_ID(3 + order[k]) | game_light_character(pc->x, pc->y + pc->drop, pc->z));
