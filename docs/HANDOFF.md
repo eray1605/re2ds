@@ -622,7 +622,8 @@ script.c/enemy.c, add a stub to all four host tests** (this session added
 `make clean && make WARN=1` reports what the room scripts want and the port lacks (`script_warn`).
 
 `make clean && make ROOMTEST=1` starts with a list of rooms (`room_tests[]`, `room_test` in main.c):
-Leon stands at or near the thing to test with the item it needs. B: the normal title; L + SELECT in
+Leon stands at or near the thing to test with the item it needs; the bosses are at the end of the list,
+each before its fight, with a magnum. B: the normal title; L + SELECT in
 the game: back to the list. Another room is one more line of the table. Not for releases.
 `make ...` must build with no warnings (the Makefile uses `-Wall`). Unused static functions
 produce warnings -> remove them.

@@ -128,6 +128,7 @@ void game_espr_on2(const uint8_t *ins, int d) { (void)ins; (void)d; }
 void game_espr_kill2(int h) { (void)h; }
 void game_enemy_part_set(int s, int p, int f, int v) { enemy_part_set(s, p, f, v); }
 int game_free_object_textures(void) { return 0; }
+void game_texture_wait(int bytes) { (void)bytes; }
 void game_neck_set(int w, int i, const uint8_t *ins) { if (w == 2) enemy_neck_set(0xFF, ins); else if (w == 3) enemy_neck_set(i, ins); }
 static int32_t head_px, head_py, head_pz; // about where Leon's head is
 int game_character_head(int k, int32_t out[3]) { if (k >= 1) return enemy_head_point(k == 1 ? 0xFF : k - 2, out); out[0] = head_px; out[1] = head_py - 2200; out[2] = head_pz; return 1; }

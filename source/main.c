@@ -188,6 +188,7 @@ static Masks masks;
 static int have_masks;
 static int leon_tex[3];
 static int mask_tex = -1;
+static int mask_at, mask_used;       // the rows of it the shown view's masks take: from, how many
 static int bg_id;
 static void *room_bank;             // the room's sound bank (footsteps, room effects)
 static int cur_cam = -1;
@@ -384,6 +385,24 @@ static void texture_write(void *dst, const uint8_t *src, int bytes)
 
 void game_texture_write(void *dst, const uint8_t *src, int bytes) { texture_write(dst, src, bytes); }
 
+// While the CPU writes texture memory the 3D hardware reads nothing from it: whatever it draws then
+// is invisible or grey. It draws from line 214 on (48 lines ahead) to line 191, so what is loaded
+// in the running game has to fit between 192 and there. TEXTURE_LINE is what one line's time moves
+// at the slowest measured (64 KB took 32 to 43 lines).
+#define TEXTURE_LINE 1500
+#define TEXTURE_LAST 212
+static int view_hidden = 1;         // a room is being loaded: nothing is on the screen yet
+
+// Before a texture of this size is loaded: waits for a vblank it fits into
+void game_texture_wait(int bytes)
+{
+    if (view_hidden)
+        return;
+    int line = REG_VCOUNT;
+    if (line < 192 || line + bytes / TEXTURE_LINE + 1 > TEXTURE_LAST)
+        swiWaitForVBlank();
+}
+
 // One 256x256 texture for the camera masks, reserved before the enemy and
 // effect textures: allocating it anew per camera (up to 64 KB) failed once
 // texture memory got fragmented and left the masks white (room 102).
@@ -428,6 +447,7 @@ static void textures_rebuild(void)
 {
     glResetTextures();
     mask_tex = -1;
+    mask_at = mask_used = 0;
     upload_leon_textures();
     reserve_mask_texture();
     effect_load();
@@ -531,6 +551,25 @@ void game_background_scroll(int rows)
     pan.scroll = rows;
 }
 
+// Rows of the view's masks into their texture (from mask_at on), at the start of a vblank.
+#define MASK_ROWS 96                // 24 KB, 12 to 17 lines
+static void mask_write(int row, int rows)
+{
+    uint8_t *to = glGetTexturePointer(mask_tex);
+    if (!to || rows <= 0)
+        return;
+    uint32_t banks = VRAM_CR;
+    VRAM_CR = VRAM_ENABLE * 0x01010101u; // A-D as LCDC
+    dmaCopyHalfWords(3, masks.pixels + 256 * row, to + 256 * (mask_at + row), 256 * rows);
+    VRAM_CR = banks;
+}
+
+static void mask_colours(void)
+{
+    glBindTexture(0, mask_tex);
+    glColorSubTableEXT(0, 0, 256, 0, 0, masks.palette);
+}
+
 // background, masks and the first 3D frame of camera cam
 static void show_camera_view(int cam)
 {
@@ -568,20 +607,27 @@ static void show_camera_view(int cam)
         asset_free(masks.data);
         have_masks = 0;
     }
+    int late = 0, late_row = 0; // what goes with the new picture, below
     if (have_masks) {
         DC_FlushRange(masks.data, 512 + sizeof(MaskHeader) + 256 * masks.header->tex_height);
-        glBindTexture(0, mask_tex);
-        glColorSubTableEXT(0, 0, 256, 0, 0, masks.palette);
-        // while the CPU has the texture memory nobody is drawn, and the old picture still shows:
-        // from the start of a vblank and by DMA, so Leon does not blink at a cut
-        void *to = glGetTexturePointer(mask_tex);
-        if (to) {
-            swiWaitForVBlank();
-            uint32_t banks = VRAM_CR;
-            VRAM_CR = VRAM_ENABLE * 0x01010101u; // A-D as LCDC
-            dmaCopyHalfWords(3, masks.pixels, to, 256 * masks.header->tex_height);
-            VRAM_CR = banks;
+        // The old picture still shows, with its masks: the new ones go to the other end of the
+        // texture. What does not fit beside the old ones comes last, in the vblank of the cut
+        // (3 % of the cuts have too many rows for that; a few of them show in the old picture).
+        int rows = masks.header->used_height;
+        mask_at = mask_used && !mask_at ? MASK_TEX_HEIGHT - rows : 0;
+        mask_used = rows;
+        late = pan.due ? 0 : rows < MASK_ROWS ? rows : MASK_ROWS;
+        late_row = mask_at ? 0 : rows - late;
+        int from = mask_at ? late : 0, to = from + rows - late;
+        while (from < to) {
+            int n = to - from > MASK_ROWS ? MASK_ROWS : to - from;
+            if (!view_hidden)
+                swiWaitForVBlank();
+            mask_write(from, n);
+            from += n;
         }
+        if (pan.due)
+            mask_colours();
     }
     music_frame();
 
@@ -591,11 +637,17 @@ static void show_camera_view(int cam)
     // background until the next frame (or while the masks above load).
     DC_FlushRange(bg_ram, BG_BYTES);
     if (pan.due) { // the script sets the pan only after the cut: with the next frame (pan_show)
+        view_hidden = 0;
         asset_free(bg);
         return;
     }
     render_frame();
     swiWaitForVBlank();
+    if (have_masks) { // first: it has the shorter time (TEXTURE_LAST)
+        mask_write(late_row, late);
+        mask_colours();
+    }
+    view_hidden = 0;
     if (!lower_menu) // else game_lower_menu shows it
         dmaCopy(bg_ram, BG_GFX, BG_BYTES); // well inside the vblank (~4.5 ms)
     for (int i = 1; i < 256; i++)
@@ -672,6 +724,7 @@ static int object_image(int *tex, int format, int w, int h, int params, const vo
 {
     glGenTextures(1, tex);
     glBindTexture(0, *tex);
+    game_texture_wait(w * h);
     if (!glTexImage2D(0, 0, format, texture_size(w), texture_size(h), 0, TEXGEN_TEXCOORD | params, texels)) {
         glDeleteTextures(1, tex);
         return 0;
@@ -2166,7 +2219,8 @@ static int mask_scale(const MaskQuad *q, const int32_t eye[3])
 
 static void mask_texcoord(const MaskQuad *q, int k)
 {
-    glTexCoord2t16(inttot16(k == 1 || k == 2 ? q->u + q->w : q->u), inttot16(k >= 2 ? q->v + q->h : q->v));
+    int v = mask_at + q->v;
+    glTexCoord2t16(inttot16(k == 1 || k == 2 ? q->u + q->w : q->u), inttot16(k >= 2 ? v + q->h : v));
 }
 
 #define MASK_NEAR_Z (-4000) // the near masks' NDC z * 4096: just behind the near plane
@@ -5472,6 +5526,7 @@ static Aot door_noted; // the door that changes the room at the end of this tick
 static void enter_room(int stage, int id, int32_t x, int32_t y, int32_t z, int16_t dir, int arrival_cam)
 {
     player_change();
+    view_hidden = 1;
     load_room(stage, id); // enemy_room_reset: no voices yet
     if (!room.data)
         return;
@@ -6570,7 +6625,7 @@ static const struct {
     uint8_t stage, room, cam, item, amount; // item: what it takes
     int16_t x, z, dir;                      // dir: DS units
     uint8_t flags[3][2];                    // set to 1; { 0, 0 } none
-    uint8_t floor;
+    uint8_t floor, more;                    // more: a second item
 } room_tests[] = {
     { "20B  Safe (2-2-3-6)", 2, 0x0B, 10, 0, 0, -11800, -13400, 24576, { { 0 } } },
     { "213  Power panel (80)", 2, 0x13, 4, 0, 0, -24200, -12800, 24576, { { 0 } } },
@@ -6586,6 +6641,17 @@ static const struct {
     { "304  Stairs", 3, 0x04, 1, 0, 0, -15900, -18905, 16384, { { 0 } }, 1 },
     { "701  Stairs", 7, 0x01, 2, 0, 0, -19899, -3700, 8192, { { 0 } }, 1 },
     { "603  Jump down (crate)", 6, 0x03, 0, 0, 0, -10500, -3000, 16384, { { 4, 0x6B } }, 3 },
+    // the bosses, with a magnum; { 1, 1 }: Leon B
+    { "500  Boss: the cable car", 5, 0x00, 0, 5, 100, -19720, -22800, 1200, { { 4, 0x6B } } },
+    { "303  Boss: G adult", 3, 0x03, 5, 5, 100, -24972, -13739, 4416, { { 4, 0x37 } }, 3 },
+    { "303  Boss: Birkin 1 (B)", 3, 0x03, 5, 5, 100, -24972, -13739, 4416, { { 4, 0x37 }, { 1, 1 } }, 3 },
+    { "509  Boss: Birkin 2", 5, 0x09, 5, 5, 100, 13248, -16378, 27840, { { 4, 0x6B } }, 1 },
+    { "509  Boss: Birkin 3 (B)", 5, 0x09, 5, 5, 100, 13248, -16378, 27840, { { 4, 0x6B }, { 1, 1 } }, 1 },
+    { "617  Boss: Birkin 4 (lift)", 6, 0x17, 0, 5, 100, -13422, -26437, 24576, { { 4, 0x6B } } },
+    { "702  Boss: Tyrant (2 plugs)", 7, 0x02, 0, 0x54, 1, -10020, -13773, 16544, { { 4, 0x6B }, { 1, 1 } }, 0, 0x55 },
+    { "40A  Boss: alligator", 4, 0x0A, 8, 5, 100, -9093, -857, 16512, { { 4, 0x6B } }, 1 },
+    { "613  Boss: moth", 6, 0x13, 0, 5, 100, -26300, -18000, 0, { { 4, 0x6B } } },
+    { "60B  Ivys", 6, 0x0B, 4, 5, 100, -6682, -25145, 16192, { { 4, 0x6B } } },
 };
 #define ROOM_TESTS ((int)(sizeof(room_tests) / sizeof(room_tests[0])))
 
@@ -6608,6 +6674,8 @@ static int room_test(void) // 1: in a room, 0: to the title
     inventory[3] = (InvSlot){ 0x23, 1 };   // a First Aid Spray
     if (room_tests[n].item)
         inventory[4] = (InvSlot){ room_tests[n].item, room_tests[n].amount };
+    if (room_tests[n].more)
+        inventory[5] = (InvSlot){ room_tests[n].more, 1 };
     for (int i = 0; i < 3; i++)
         if (room_tests[n].flags[i][0])
             flag_set(room_tests[n].flags[i][0], room_tests[n].flags[i][1], 1);
@@ -7959,6 +8027,7 @@ static void apply_weapon_texture(int item)
         y + h <= TEX_PAGE_HEIGHT && first + n <= 256) {
         DC_FlushRange(t, size);
         glBindTexture(0, leon_tex[page]);
+        game_texture_wait(2 * w * h); // (by the CPU: slower)
         glColorSubTableEXT(0, first, n, 0, 0, colors);
         for (int r = 0; r < h; r++)
             texture_write(tex + (y + r) * TEX_PAGE_WIDTH + x, pix + r * w, w);
