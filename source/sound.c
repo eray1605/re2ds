@@ -43,7 +43,17 @@ void sound_bank_free(void *bank)
                 soundKill(ch);
             fx_from[ch].bank = NULL;
         }
+    if (bank)
+        music_reverb_forget(bank);
     free(bank);
+}
+
+// The effects have reverb in 17 rooms (0x800bc060: the RDT's byte 6, e.g. the
+// main hall and the sewers); reverb.c
+static int reverb_room;
+void sound_room(const void *room_bank)
+{
+    reverb_room = room_bank && ((const SoundBankHeader *)room_bank)->flags & SOUND_REVERB_ROOM;
 }
 
 static const SoundEntry *find(const void *bank, int note)
@@ -58,7 +68,7 @@ static const SoundEntry *find(const void *bank, int note)
     return NULL;
 }
 
-// The DS's 16 channels: 0-12 are the music's (music.c), 13-14 the effects',
+// The DS's 16 channels: 0-10 are the music's (music.c), 11-12 the reverb's (reverb.c), 13-14 the effects',
 // 15 the voice clips' and the movies' (the effects' too while no clip plays).
 // The channels are started directly (soundPreparePcm): soundPlaySample asks
 // the ARM7 which channels are free, and the music thread asked the same at
@@ -105,14 +115,14 @@ void sound_settings(int percent, int one_channel)
 
 int sound_channel(int voice) { return sound_channel_for(voice, 60); }
 
-static int start(const void *bank, const SoundEntry *e, int rate, int volume, int pan)
+static int start(const void *bank, const SoundEntry *e, int rate, int volume, int pan, int echo)
 {
     if (!e || e->size < 4 || !rate || !se_volume)
         return -1;
     volume = volume * se_volume / 100;
     if (mono)
         pan = 64;
-    int eight = ((const SoundBankHeader *)bank)->reserved == 1;
+    int eight = ((const SoundBankHeader *)bank)->flags & SOUND_8BIT;
     unsigned words = (e->size & ~3u) / 4;
     int frames = (int)((uint64_t)words * 4 / (eight ? 1 : 2) * 60 / rate) + 2;
     int ch = sound_channel_for(0, frames);
@@ -122,6 +132,8 @@ static int start(const void *bank, const SoundEntry *e, int rate, int volume, in
     u64 end = tickGetCount() + (u64)(words * 4 / (eight ? 1 : 2)) * TICK_FREQ / (unsigned)rate + ticksFromHz(60);
     fx_from[ch].bank = bank;
     fx_from[ch].end = end;
+    music_reverb_effect(ch, echo && reverb_room ? bank : NULL, (const uint8_t *)bank + e->offset,
+                        words * 4 / (eight ? 1 : 2), !eight, rate, volume, pan > 127 ? 127 : pan < 0 ? 0 : pan);
     if (ch >= FX_FIRST)
         fx_end[ch] = end;
     return ch;
@@ -134,19 +146,19 @@ int sound_play(const void *bank, int note, int volume, int pan)
         return -1;
     volume = volume > 127 ? 127 : volume < 0 ? 0 : volume;
     int rate = note & SOUND_HIGHER ? e->rate * 1085 / 1024 : e->rate; // 2^(1/12)
-    return start(bank, e, rate, (volume * e->volume + 63) / 127, pan);
+    return start(bank, e, rate, (volume * e->volume + 63) / 127, pan, e->reverb || note & SOUND_ECHO);
 }
 
 int sound_play_flat(const void *bank, int note)
 {
     const SoundEntry *e = find(bank, note);
-    return e ? start(bank, e, e->rate, e->volume_flat, 64) : -1;
+    return e ? start(bank, e, e->rate, e->volume_flat, 64, e->reverb) : -1;
 }
 
 int sound_frames(const void *bank, int note)
 {
     const SoundEntry *e = find(bank, note);
-    int bytes = ((const SoundBankHeader *)bank)->reserved == 1 ? 1 : 2;
+    int bytes = ((const SoundBankHeader *)bank)->flags & SOUND_8BIT ? 1 : 2;
     return e ? (int)(e->size / bytes * 60 / e->rate) : 0;
 }
 

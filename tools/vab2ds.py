@@ -21,7 +21,10 @@ shotgun's second one six semitones lower. For these banks the output has one
 entry per sound number with note_lo = note_hi = that number. A sound of
 several tones (in every bank kind) is mixed into one sample at the first
 tone's rate, each at its tone volume (vol / 127, as the SPU sets the voices)
-and saturated as the SPU's mix; the reverb is left out.
+and saturated as the SPU's mix. Which sounds feed the reverb of the rooms that
+have it (RDT header byte 6; source/reverb.c) is marked in the entry: every
+sound of the weapons and enemies, Leon's voice (CORE 0-3), and the room's
+sounds whose tone has mode bit 2 (0x80057440); never the doors' or the menu's.
 --16bit keeps 16-bit PCM (the weapon banks: 8 bits lose the shots' fading
 boom).
 
@@ -39,6 +42,7 @@ import sys
 
 SOUND_MAGIC = 0x32534252  # "RBS2"
 FORMAT_8BIT = 1
+REVERB_ROOM = 2  # the same field: the room has the reverb on
 
 
 def to_8bit(samples):
@@ -78,9 +82,9 @@ def parse_vab(d, base, vb_data=None):
 
     def tone(prog, index):
         o = tones_off + prog * 512 + index * 32
-        _, _, vol, pan, centre, fine, lo, hi = struct.unpack_from("<8B", d, o)
+        _, mode, vol, pan, centre, fine, lo, hi = struct.unpack_from("<8B", d, o)
         vag = struct.unpack_from("<h", d, o + 22)[0]
-        return {"centre": centre, "fine": fine, "lo": lo, "hi": hi, "vag": vag, "vol": vol}
+        return {"centre": centre, "fine": fine, "lo": lo, "hi": hi, "vag": vag, "vol": vol, "mode": mode}
 
     sizes_off = tones_off + 16 * 32 * ps
     sizes = [struct.unpack_from("<H", d, sizes_off + 2 * i)[0] * 8 for i in range(vs + 1)]
@@ -129,17 +133,21 @@ def main():
     src, dst = sys.argv[1], sys.argv[2]
     base = int(sys.argv[sys.argv.index("--offset") + 1]) if "--offset" in sys.argv else 16
     d = open(src, "rb").read()
+    wet, reverb_room = None, False
     if "--vb" in sys.argv:          # core / weapon bank: EDH + VB
         vb = open(sys.argv[sys.argv.index("--vb") + 1], "rb").read()
         base = d.find(b"pBAV")
         tone, ps, vags = parse_vab(d, base, vb)
         picks = sound_table(struct.unpack_from(f"<{base // 4}I", d, 0))
+        core = os.path.basename(src).upper().startswith("CORE")
+        wet = (lambda sound, t: sound < 4) if core else (lambda sound, t: True)
     elif "--rdt" in sys.argv:       # room bank: 48-entry table, VH and VB in the RDT
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from rdt2json import read_header
         _, offs = read_header(d)
+        wet, reverb_room = (lambda sound, t: t["mode"] & 4), d[6] != 0
         if not offs.get("room_vab_header") or not offs.get("room_sound"):
-            open(dst, "wb").write(struct.pack("<IHH", SOUND_MAGIC, 0, 0))
+            open(dst, "wb").write(struct.pack("<IHH", SOUND_MAGIC, 0, REVERB_ROOM if reverb_room else 0))
             print(f"{dst}: no room sounds")
             return
         tone, ps, vags = parse_vab(d, offs["room_vab_header"], d[offs["room_vab_data"]:])
@@ -147,12 +155,12 @@ def main():
     else:                           # door bank: sound table in the first 16 bytes
         tone, ps, vags = parse_vab(d, base)
         picks = sound_table(struct.unpack_from("<4I", d, 0))
-    write_bank(tone, ps, vags, picks, dst, sixteen="--16bit" in sys.argv)
+    write_bank(tone, ps, vags, picks, dst, "--16bit" in sys.argv, wet, reverb_room)
 
 
-def write_bank(tone, ps, vags, picks, dst, sixteen=False):
+def write_bank(tone, ps, vags, picks, dst, sixteen=False, wet=None, reverb_room=False):
     """Writes the DS bank: one entry per sound number of picks (or per tone of
-    program 0 when picks is None)."""
+    program 0 when picks is None). wet(sound, tone): it feeds the reverb."""
     entries, pcm = [], bytearray()
     if picks is None:
         items = [(None, tone(0, i), []) for i in range(16) if tone(0, i)["vag"] > 0]
@@ -179,17 +187,17 @@ def write_bank(tone, ps, vags, picks, dst, sixteen=False):
         flat = (placed * t["vol"] + 63) // 127
         samples += [0] * (-len(samples) % 4)  # whole words
         entries.append((t["lo"], t["hi"], min(rate, 65535), len(pcm), len(samples) * (2 if sixteen else 1),
-                        placed, min(flat, 127)))
+                        placed, min(flat, 127), int(bool(wet and wet(sound_id, t)))))
         pcm += struct.pack(f"<{len(samples)}h", *samples) if sixteen else to_8bit(samples)
-    head = struct.pack("<IHH", SOUND_MAGIC, len(entries), 0 if sixteen else FORMAT_8BIT)
-    table = b"".join(struct.pack("<BBHIIBBxx", lo, hi, rate, 0, size, v, flat) for lo, hi, rate, _, size, v, flat in entries)
-    data_start = len(head) + len(table)
-    table = b"".join(struct.pack("<BBHIIBBxx", lo, hi, rate, data_start + off, size, v, flat)
-                     for lo, hi, rate, off, size, v, flat in entries)
+    head = struct.pack("<IHH", SOUND_MAGIC, len(entries),
+                       (0 if sixteen else FORMAT_8BIT) | (REVERB_ROOM if reverb_room else 0))
+    data_start = len(head) + 16 * len(entries)
+    table = b"".join(struct.pack("<BBHIIBBBx", lo, hi, rate, data_start + off, size, v, flat, echo)
+                     for lo, hi, rate, off, size, v, flat, echo in entries)
     with open(dst, "wb") as f:
         f.write(head + table + pcm)
     print(f"{dst}: " + ", ".join(f"notes {lo}-{hi}: {size} samples @ {rate} Hz, volume {v}"
-                                 for lo, hi, rate, _, size, v, _ in entries))
+                                 for lo, hi, rate, _, size, v, *_ in entries))
 
 
 if __name__ == "__main__":

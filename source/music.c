@@ -18,16 +18,23 @@
 
 #include "assets.h"
 #include "music.h"
+#include "reverb.h"
 
-#define MUSIC_MAGIC 0x31554D52  // "RMU1": MAINxx, one sequence
-#define MUSIC_MAGIC2 0x32554D52 // "RMU2": SUB_xx, two sequences
+#define MUSIC_MAGIC 0x33554D52  // "RMU3": MAINxx, one sequence
+#define MUSIC_MAGIC2 0x34554D52 // "RMU4": SUB_xx, two sequences
 #ifndef MAX_VOICES
-#define MAX_VOICES 13           // DS channels 0-12 are the music's own (voice i plays on channel
-                                // i), 13-15 the effects' and the voice clips' (sound.c): an
+#define MAX_VOICES 11           // DS channels 0-10 are the music's own (voice i plays on channel
+                                // i), 11-12 the reverb's (reverb.c), 13-15 the effects' and the
+                                // voice clips' (sound.c): an
                                 // effect took a sounding note before (music_yield) - a gap in
                                 // the music at every step or shot when all were busy - and the
                                 // two threads could start notes on the same channel.
 #endif
+// A note whose channel a new one takes goes on without one: the reverb plays it
+// (30 ms late and no brighter than 5 kHz), as the PS1 with its 24 voices would
+#define GHOSTS 4
+#define ALL_VOICES (MAX_VOICES + GHOSTS)
+#define NO_CHANNEL 100
 #define MASTER_VOLUME 32        // below the effects, like the PS1 mix (48 drove the limiter
                                 // below half the volume most of the time in the city)
 // The DS mixer adds up the channels and clips once a side gets more than
@@ -57,6 +64,8 @@ typedef struct {
     uint8_t bend_range;         // pitch bend reach in semitones: down << 4 | up (VAB pbmin, pbmax)
     uint32_t offset, size, loop;
     uint16_t adsr1, adsr2;      // the VAB tone's SPU envelope (0, 0: none, held at full)
+    uint32_t wet, wet_size, wet_loop, wet_every; // what the reverb hears of it: samples, every nth;
+                                // size 0: the tone has no reverb
 } MusicTone;
 
 // A loaded file: its tones and samples, and the volume and pan sce_bgm_control
@@ -103,11 +112,13 @@ typedef struct {
                                 // more than the sample lasts, or the channel may be another's
     uint32_t rate;              // its sample rate now (pitch bends change it)
     uint32_t start;             // when it started (the oldest held note gives way)
+    uint8_t pan;                // the DS pan
+    ReverbSend send;            // the reverb's place in it
 } Voice;
 
 static Bank main_bank, sub_bank;
 static Player players[PLAYERS];
-static Voice voices[MAX_VOICES];
+static Voice voices[ALL_VOICES];
 // frames a music channel is lent to an effect (music_lend): no note starts there
 static uint16_t lent[MAX_VOICES];
 
@@ -115,12 +126,13 @@ static void voices_init(void)
 {
     static int ready;
     if (!ready) {
-        for (int i = 0; i < MAX_VOICES; i++)
+        for (int i = 0; i < ALL_VOICES; i++)
             voices[i].ch = -1;
         ready = 1;
     }
 }
 static int music_steals_held, music_steals_fading; // notes that took a sounding voice (the host test counts them)
+static int music_ghosts_lost;   // ... held ones that found no place in the reverb's mix either
 static uint32_t note_count;
 static int current_main = -1, current_sub = -1;
 
@@ -146,7 +158,7 @@ static uint32_t varlen(Player *p)
 
 static void voice_stop(Voice *v)
 {
-    if (v->ch >= 0)
+    if (v->ch >= 0 && v->ch != NO_CHANNEL)
         soundKill(v->ch);
     v->ch = -1;
 }
@@ -234,7 +246,8 @@ static void voice_send(Voice *v)
 {
     int volume = voice_volume(v);
     if (volume != v->sent) {
-        soundChSetVolume(v->ch, volume);
+        if (v->ch != NO_CHANNEL)
+            soundChSetVolume(v->ch, volume);
         v->sent = volume;
     }
 }
@@ -265,7 +278,7 @@ static void voice_mix(const Voice *v, int *volume, int *pan)
 // players; midi -1: all channels.
 static void voices_update(const Player *pl, int midi)
 {
-    for (int i = 0; i < MAX_VOICES; i++) {
+    for (int i = 0; i < ALL_VOICES; i++) {
         Voice *v = &voices[i];
         if (v->ch < 0 || (pl && v->pl != pl) || (midi >= 0 && v->midi != midi))
             continue;
@@ -273,7 +286,9 @@ static void voices_update(const Player *pl, int midi)
         voice_mix(v, &volume, &pan);
         v->volume = volume;
         voice_send(v);
-        soundSetPan(v->ch, pan);
+        v->pan = (uint8_t)pan;
+        if (v->ch != NO_CHANNEL)
+            soundSetPan(v->ch, pan);
     }
 }
 
@@ -288,7 +303,7 @@ static void music_duck_unlocked(int on)
 
 static void player_silence(const Player *pl)
 {
-    for (int i = 0; i < MAX_VOICES; i++)
+    for (int i = 0; i < ALL_VOICES; i++)
         if (voices[i].pl == pl)
             voice_stop(&voices[i]);
 }
@@ -335,7 +350,7 @@ static void bank_free(Bank *b)
     for (int i = 0; i < PLAYERS; i++)
         if (players[i].bank == b)
             player_clear(&players[i]);
-    for (int i = 0; i < MAX_VOICES; i++)
+    for (int i = 0; i < ALL_VOICES; i++)
         if (voices[i].bank == b)
             voice_stop(&voices[i]);
     asset_free(b->data);
@@ -450,7 +465,7 @@ static uint32_t note_rate(const MusicTone *t, int note, int bend)
 
 static void note_off(const Player *p, int midi, int note)
 {
-    for (int i = 0; i < MAX_VOICES; i++) {
+    for (int i = 0; i < ALL_VOICES; i++) {
         Voice *v = &voices[i];
         if (v->ch >= 0 && v->pl == p && v->midi == midi && v->note == note && v->phase != ENV_RELEASE)
             v->phase = ENV_RELEASE;
@@ -494,6 +509,24 @@ static int voice_start(Voice *v, const Bank *b, const MusicTone *t, uint32_t rat
     return ch;
 }
 
+// v loses its channel to another note: the reverb plays it on. With no place
+// left the quietest of these gives way.
+static void ghost(const Voice *v)
+{
+    if (!v->tone->wet_size || v->send.pos == REVERB_DONE)
+        return;
+    Voice *g = &voices[MAX_VOICES];
+    for (int i = MAX_VOICES; i < ALL_VOICES && g->ch >= 0; i++)
+        if (voices[i].ch < 0 || voices[i].sent < g->sent)
+            g = &voices[i];
+    const Voice *lost = g->ch < 0 ? NULL : g->sent > v->sent ? v : g;
+    music_ghosts_lost += lost && lost->phase != ENV_RELEASE;
+    if (lost == v)
+        return;
+    *g = *v;
+    g->ch = NO_CHANNEL;
+}
+
 static void play_tone(const Player *p, const Bank *b, const MusicTone *t, int midi, int note, int velocity)
 {
     if (!t->size)
@@ -511,6 +544,7 @@ static void play_tone(const Player *p, const Bank *b, const MusicTone *t, int mi
             music_steals_fading++;
         else
             music_steals_held++;
+        ghost(v);
     }
     voice_stop(v);
     v->pl = p;
@@ -527,6 +561,8 @@ static void play_tone(const Player *p, const Bank *b, const MusicTone *t, int mi
     v->level = 0;
     envelope_step(v); // its first frame: most attacks are there at once
     v->sent = voice_volume(v);
+    v->pan = (uint8_t)pan;
+    v->send = (ReverbSend){ .data = (const int8_t *)b->data + t->wet, .size = t->wet_size, .loop = t->wet_loop };
     uint32_t rate = note_rate(t, note, p->ch_bend[midi]);
     int looped = t->loop != 0xFFFFFFFF;
     v->ch = voice_start(v, b, t, rate, v->sent, pan);
@@ -559,14 +595,15 @@ static void note_on(const Player *p, int midi, int note, int velocity)
 
 static void bend(const Player *p, int midi)
 {
-    for (int i = 0; i < MAX_VOICES; i++) {
+    for (int i = 0; i < ALL_VOICES; i++) {
         Voice *v = &voices[i];
         if (v->ch < 0 || v->pl != p || v->midi != midi)
             continue;
         uint32_t rate = note_rate(v->tone, v->note, p->ch_bend[midi]);
         if (!rate)
             rate = 1;
-        soundSetFreq(v->ch, rate);
+        if (v->ch != NO_CHANNEL)
+            soundSetFreq(v->ch, rate);
         if (v->frames) { // played once, faster: it ends sooner (0 stays a loop)
             uint32_t left = v->frames * v->rate / rate;
             v->frames = (uint16_t)(left ? left : 1);
@@ -673,7 +710,7 @@ static void music_step(void)
     for (int i = 0; i < MAX_VOICES; i++)
         if (lent[i])
             lent[i]--;
-    for (int i = 0; i < MAX_VOICES; i++) {
+    for (int i = 0; i < ALL_VOICES; i++) {
         Voice *v = &voices[i];
         if (v->ch < 0)
             continue;
@@ -700,9 +737,42 @@ static void music_step(void)
     } else if (mix_gain < want) {
         mix_gain++;
     }
-    for (int i = 0; i < MAX_VOICES; i++)
+    for (int i = 0; i < ALL_VOICES; i++)
         if (voices[i].ch >= 0)
             voice_send(&voices[i]);
+}
+
+// ---------------------------------------------------------------- reverb
+// The effects' (sound.c) of a room with reverb, by DS channel
+static struct { ReverbSend send; const void *bank; } effects[16];
+
+static void send_volume(ReverbSend *s, int volume, int pan)
+{
+    s->left = (uint16_t)(volume * (128 - pan) / 128);
+    s->right = (uint16_t)(volume * pan / 128);
+}
+
+static void reverb_step_all(void)
+{
+    ReverbSend *sends[ALL_VOICES + 16];
+    int n = 0, heard = 0;
+    for (int i = ALL_VOICES - 1; i >= 0; i--) { // those without a channel first
+        Voice *v = &voices[i];
+        if (v->ch < 0 || !v->tone->wet_size || v->send.pos == REVERB_DONE)
+            continue;
+        v->send.step = reverb_step(v->rate / v->tone->wet_every);
+        send_volume(&v->send, v->sent, v->pan);
+        sends[n++] = &v->send;
+        heard += v->ch == NO_CHANNEL;
+    }
+    for (int i = 0; i < 16; i++)
+        if (effects[i].bank) {
+            if (effects[i].send.pos == REVERB_DONE)
+                effects[i].bank = NULL;
+            else
+                sends[n++] = &effects[i].send;
+        }
+    reverb_frame(sends, n, heard, mono);
 }
 
 // The sequencer steps 60 times a second. On the DS a thread of its own does
@@ -745,6 +815,7 @@ static int music_thread_main(void *arg)
             due = CATCH_UP;
         while (due--)
             music_step();
+        reverb_step_all();
         MUSIC_UNLOCK();
     }
     return 0;
@@ -804,6 +875,7 @@ void music_frame(void)
         due = CATCH_UP;
     while (due--)
         music_step();
+    reverb_step_all();
 }
 
 // bgm_table.bin: u8 stages, u8 first room[stages], u16 rooms, then main, sub
@@ -1052,6 +1124,28 @@ int music_volume(void) { return bgm_volume; }
 void music_stop(void) { MUSIC_LOCK(); music_stop_unlocked(); MUSIC_UNLOCK(); }
 int music_yield(void) { MUSIC_LOCK(); int r = music_yield_unlocked(); MUSIC_UNLOCK(); return r; }
 int music_lend(int frames) { MUSIC_LOCK(); int r = music_lend_unlocked(frames); MUSIC_UNLOCK(); return r; }
+// An effect on DS channel ch feeds the reverb (bank NULL: the one there does not)
+void music_reverb_effect(int ch, const void *bank, const void *data, uint32_t samples, int sixteen, int rate, int volume, int pan)
+{
+    MUSIC_LOCK();
+    effects[ch].bank = bank;
+    if (bank) {
+        ReverbSend *s = &effects[ch].send;
+        *s = (ReverbSend){ .data = data, .size = samples, .loop = REVERB_ONCE, .wide = (uint8_t)sixteen,
+                           .step = reverb_step((uint32_t)rate) };
+        send_volume(s, volume << 4, pan);
+    }
+    MUSIC_UNLOCK();
+}
+// ... its bank is freed
+void music_reverb_forget(const void *bank)
+{
+    MUSIC_LOCK();
+    for (int i = 0; i < 16; i++)
+        if (effects[i].bank == bank)
+            effects[i].bank = NULL;
+    MUSIC_UNLOCK();
+}
 void music_room(int stage, int room)
 {
     int entry, sub_entry;

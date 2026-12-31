@@ -22,3 +22,6 @@ void music_settings(int percent, int one_channel); // the options menu: volume 0
 int music_volume(void);       // ... the movies' sound follows it (0x800cf1c6)
 int music_yield(void);
 int music_lend(int frames); // a music channel free for an effect for so many frames, -1 none        // no DS channel left for an effect: the quietest note stops (1 if one did)
+// The effects' reverb (sound.c, reverb.c): the sample on DS channel ch, volume 0-127; bank NULL: none
+void music_reverb_effect(int ch, const void *bank, const void *data, uint32_t samples, int sixteen, int rate, int volume, int pan);
+void music_reverb_forget(const void *bank);

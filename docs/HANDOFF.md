@@ -33,7 +33,7 @@ Date of writing: 2026-10-20. Repository state: `develop` at the merge of PR #20
    messages, often with screenshots. They test "later"; they asked for autonomous work.
 8. **Everything on disc 1 for Leon A and B is ported**: rooms, doors, items, scripts, all
    enemies and bosses, the partner, weapons, saving, map, options, movies, music, title screen,
-   ending with rank and rewards, 4th Survivor and Tofu. Missing: Claire's disc, reverb;
+   ending with rank and rewards, 4th Survivor and Tofu. Missing: Claire's disc;
    docs/CHECKLIST.md is the list that is kept up to date. Most of it was **not seen in the
    game yet**.
 9. **Build:** `make DEVKITPRO=/opt/devkitpro DEVKITARM=/opt/devkitpro/devkitARM` in `re2ds/`.
@@ -480,7 +480,7 @@ picture reloads afterwards); the font is libnds' 8 x 8 squeezed to 6 columns. De
 | RMD1 (`ModelHeader`) | `model/*.bin`, `room/*_rbj*.bin` | bones, display lists, frames (offset, speed, rotations x8), animations (pool entries frame \| flags<<12) |
 | `_sets.bin` | `model/emXX_sets.bin` | u8 count, u16 first animation per set |
 | RBS2 | `sound/*.bin` | sound banks |
-| RMU1 | `music/*.bin` | music (format 1 = 8-bit) |
+| RMU3, RMU4 | `music/*.bin` | music: MAIN, SUB (format 1 = 8-bit) |
 | RMV3 (RMV1/RMV2) | `movie/*.bin` | movies: key frames + tile deltas, 8-bit audio (older: whole frames) |
 | RIT1 | `menu/items.bin` | icons, palette, portrait, item names |
 | RMP1 | `menu/maps.bin` | 20 map pages: table, 137 pieces (16 bytes), LZ77 images |
@@ -600,6 +600,7 @@ DS screen; only host tests. **Host tests run the real engine C files with stubbe
 | `player_host.c` | see the file's head | Leon to Ada and back at the doors, with a save in between; the clothes of 208 |
 | `cutscene_host.c` | `cc -Itests/stubs -Isource tests/cutscene_host.c source/script.c source/enemy.c source/plc.c -o build/cutscene_host` | `./build/cutscene_host nitro:/room/room3010.bin <event> [ticks]` — runs a scene (plc, messages, cuts, voices, spawns); ends when no thread runs. Loads `_rbj_eN.bin` and `_rbj_p.bin`. `PREFLAG=4:89` sets flags before the room script (comma list), `PX`/`PY`/`PZ` place Leon, `FROM=0x404 CUT=8` lets him come from a room, `PLAYER=14` as Ada; event `-1` = only the arrival. `TRACE_MEMBERS=1` prints the script's enemy member sets (e.g. when room 201's event 4 signals its licker). |
 | `door_host.c` | `cc -Itests/stubs -Isource -ffunction-sections -Wl,-dead_strip tests/door_host.c source/script.c -o build/door_host -lm` | `build/door_host 0` — door program positions; `DOOR_DUMP=30,120` dumps frames. |
+| `reverb_host.c` | see the file's head | the reverb against the SPU's own calculation: likeness, loudness, time |
 | `music_host.c` | `cc -O1 -g -fsanitize=undefined -Itests/stubs -Isource tests/music_host.c -o build/music_host -lm` (`-DMAX_VOICES=n` to try other limits) | `./build/music_host <stage> <room hex> [seconds] [frame:id:op,...] [slow]` — plays a room's music: voices busy, notes that took a sounding voice (held / fading), DS channels missing (one-shots free theirs at their end), sound messages per frame, summed channel volume (peak/average; the DS clips past about 127, the music's limit is 160). |
 
 `tests/stubs/` holds a fake `nds.h` etc. **When adding a new `game_*` hook called from
@@ -784,7 +785,7 @@ in scenes. What is left:
 1. The user plays Leon A through on the DS; fix what turns up (state of the last PRs).
 2. Release: PR develop -> main, then delete develop (remote + local) and recreate from main.
 3. Leon B through (NEW GAME choice): Mr X's scripted appearances; play it through on the DS.
-4. The smaller points of CHECKLIST B, reverb among them.
+4. The smaller points of CHECKLIST B.
 5. Performance on the real DS (polygon budget in rooms with many enemies; VERTEX_LIMIT).
 
 ---

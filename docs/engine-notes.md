@@ -592,8 +592,31 @@ reverb is on when the room header's byte 6 is not 0, `0x800bc060`); the custom s
 second one is six semitones lower. 34 sounds in 25 room banks and one enemy bank are layered
 too. `vab2ds.py` mixes the layers into one sample, each at its tone volume (vol / 127) and
 saturated as the SPU's 16-bit mix (the VP70's shot: 2 × 90 / 127, about 3 dB louder than one
-tone at full); the reverb is not made. The weapon banks are kept at 16 bits (`--16bit`),
+tone at full); the reverb: see below. The weapon banks are kept at 16 bits (`--16bit`),
 which keeps the shots' fading boom that 8 bits turned to noise after 0.2 s.
+
+**Reverb.** `0x80055028` (start of the game) sets libspu's type 3 (Studio B, 32 registers at
+`0x800a37e8`) and the depth 64 of 127 on both sides (`0x800d082c`); nothing changes it later.
+- **Who feeds it:** the voices whose VAB tone has mode bit 2. The game leaves the music's tones as
+  they are: nearly all have it, so the music has reverb **in every room**. For the effects it sets or
+  clears the bit at every sound. Clear unless the RDT header's byte 6 is set (17 rooms: 117, 200, 302,
+  304, 30A, 400, 402, 405, 407-40C, 40F, 410, 60D); then: weapons and enemies all, `CORE00` 0-3 (Leon's
+  voice), the room's sounds whose tone has the bit (`0x80057440`), every step (`FUN_8005797c`); never
+  the door's or the menu's. Layers follow the first tone.
+- **How it sounds:** first echo after 40 ms (left) and 49 ms (right), 5 dB below the dry sound, -20 dB
+  after 0.37 s, -40 dB after 0.73 s; what comes from one side reaches the other 10 dB weaker after
+  0.13 s; nearly as bright as the dry sound.
+- **DS** (`reverb.c`): the ARM9 mixes what feeds it once more at 11 kHz (`mix_one`), runs the SPU's
+  formula at half its rate and streams the result at 22 kHz on channels 11 and 12. It works 33-50 ms
+  ahead of the DS; the combs read 33 ms nearer, so the echoes are on time. The lines (12 KB) and the
+  code are in the ITCM (22 of 32 KB used now), the block in the DTCM. In melonDS 0.65 ms a frame and
+  about 20 us a sound, nothing while no music plays.
+- The music has 11 channels instead of 13. A note that loses its channel to a new one plays on in the
+  reverb's mix (`ghost`, music.c), 33 ms late and up to 5 kHz. Over all rooms' music, a minute each,
+  53 held notes break off (68 with 13 channels and without this).
+- Tones played at 27 kHz or more have a low-passed quarter-rate copy for it in the music files (at
+  most 100 KB a piece; the tightest room, 617, keeps 268 KB free).
+- `tests/reverb_host.c` compares it with the SPU's own steps: 98 % alike, 0.4 dB quieter.
 
 **Banks** (the first byte of `FUN_80057364`'s u32 and of `se_on`): 0 the last door's (its sound 1:
 the door falling shut), 1 the weapon's (`ARMSnn`), 2 the room's, 3 the enemies' (`ENEMSE`), 4
