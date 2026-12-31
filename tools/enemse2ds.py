@@ -44,7 +44,8 @@ def main():
         base = head.find(b"pBAV")
         tone, ps, vags = vab2ds.parse_vab(head, base, samples)
         picks = vab2ds.sound_table(struct.unpack_from(f"<{base // 4}I", head, 0))
-        vab2ds.write_bank(tone, ps, vags, picks, os.path.join(out, f"enem{i:02d}.bin"))
+        vab2ds.write_bank(tone, ps, vags, picks, os.path.join(out, f"enem{i:02d}.bin"),
+                           wet=lambda sound, t: True)  # all in the reverb (FUN_800576a8)
     with open(os.path.join(out, "enem_pairs.bin"), "wb") as f:
         f.write(bytes([len(pairs)]) + b"".join(bytes(p) for p in pairs))
 
