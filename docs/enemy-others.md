@@ -258,12 +258,14 @@ wait for the room script's signal (member 0x17, `obj+0x1d4`) before anything hap
 animation `0x12`, then turns over and falls with `0x13`; 17 (`0x80104f74`, set upright
 somewhere above, e.g. room 10B's) falls with `0x13` at once.
 Both fall at +72 a frame more each frame (`obj+0x146`) and play `0x13` to its end on the
-floor; 17 hisses (sound 2) on landing. 22 plays animation `0xe` and then
+floor; 17 hisses (sound 2) on landing. There they lie low (animation 3, `obj+0x22c |= 2`) until
+the script's **second** signal (`0x80104f40`, `0x801050e8`; 204 and 10B send it when the scene is
+over), then state 14: the head comes up and it listens. 22 plays animation `0xe` and then
 backs off (state 5), 18 (`0x80105114`) plays animation 0 once and on the signal crawls on
 by it until the next signal - room 201's licker passing the window outside on the first
 visit, which never comes in (room 201's event 4 signals it, and again about 100 frames
 later). **DS port:** `LICK_SCRIPT` (`licker_script`): waits, not aimed at nor in the way; on
-the signal the crawler crawls (on its wall), 16 and 17 drop (`LICK_HANG`), 22 hunts.
+the signal the crawler crawls (on its wall), 16 and 17 drop (`LICK_HANG`) and wait for the second one (its sub 4), 22 hunts.
 
 **Ceiling and walls** (observed, October 2026): status bits 8–11 (`(+0x10e >> 8) & 0xF`) put
 it on a surface. The init (`0x80103158`) writes a rotation delta to `0x80107524/26/28` (x, y,

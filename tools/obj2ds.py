@@ -14,7 +14,8 @@ Writes room/<rdt>_obj.bin:
   u32 magic "ROB1", u16 models, u16 textures
   textures[]: u16 width, height (texels, powers of two), u32 offset of the
               palette (256 x u16) followed by width * height indices
-  models[]:   u16 texture, u16 pad, u32 offset of the display list (0 = none)
+  models[]:   u16 texture, u16 lit (1: the list has the PS1's normals), u32 offset of the
+              display list (0 = none)
 Rooms without models get no file.
 
 Usage: python3 -I obj2ds.py ROOM1010.RDT out.bin
@@ -38,20 +39,21 @@ def pow2(n):
 
 
 def read_faces(d, base):
-    """[(vertices, [(u, v)], clut_row)] of all meshes of the MD1 at base."""
+    """[(vertices, [(u, v)], clut_row, normals)] of all meshes of the MD1 at base."""
     _, _, num_obj = struct.unpack_from("<III", d, base)
     start = base + 12
     out = []
     for i in range(num_obj // 2):
         hdr = struct.unpack_from("<14I", d, start + i * 56)
-        for (voff, _, _, _, ioff, n, toff), size in ((hdr[:7], 3), (hdr[7:], 4)):
+        for (voff, _, noff, _, ioff, n, toff), size in ((hdr[:7], 3), (hdr[7:], 4)):
             for k in range(n):
                 idx = struct.unpack_from(f"<{2 * size}H", d, start + ioff + 4 * size * k)
                 rec = struct.unpack_from("<" + "BBH" * size, d, start + toff + 4 * size * k)
                 uv = [(rec[3 * j], rec[3 * j + 1]) for j in range(size)]
                 clut = rec[2]
                 verts = [struct.unpack_from("<3h", d, start + voff + 8 * idx[2 * j + 1]) for j in range(size)]
-                out.append((verts, uv, clut >> 6))
+                norms = [struct.unpack_from("<3h", d, start + noff + 8 * idx[2 * j]) for j in range(size)]
+                out.append((verts, uv, clut >> 6, norms))
     return out
 
 
@@ -72,7 +74,7 @@ def main():
     # one texture per (TIM, palette row): the texels its faces use
     textures = {}
     for tim_off, faces in models:
-        for _, uv, row in faces:
+        for _, uv, row, _ in faces:
             box = textures.setdefault((tim_off, row), [255, 255, 0, 0])
             for u, v in uv:
                 box[0], box[1] = min(box[0], u), min(box[1], v)
@@ -100,13 +102,14 @@ def main():
         cmds, tex = [], 0
         for prim, size in ((model2ds.GL_TRIANGLES, 3), (model2ds.GL_QUADS, 4)):
             body = []
-            for verts, uv, row in faces:
+            for verts, uv, row, norms in faces:
                 if len(verts) != size:
                     continue
                 tex = keys.index((tim_off, row))
                 _, _, x0, y0, _ = tex_blobs[tex]
                 for k in ((0, 1, 2) if size == 3 else (0, 1, 3, 2)):
                     body.append((model2ds.CMD_TEXCOORD, model2ds.texcoord(uv[k][0] - x0, uv[k][1] - y0)))
+                    body.append((model2ds.CMD_NORMAL, model2ds.normal10(norms[k])))
                     body.append((model2ds.CMD_VTX16, model2ds.vtx16(verts[k])))
             if body:
                 cmds += [(model2ds.CMD_BEGIN, [prim])] + body + [(model2ds.CMD_END, [])]
@@ -125,7 +128,7 @@ def main():
             continue
         while (pos + len(data)) % 4:
             data += b"\0"
-        model_table += struct.pack("<HHI", tex, 0, pos + len(data))
+        model_table += struct.pack("<HHI", tex, 1, pos + len(data))
         data += struct.pack(f"<{len(words)}I", *words)
     with open(out, "wb") as f:
         f.write(head + tex_table + model_table + data)

@@ -35,6 +35,7 @@ int game_blocked(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e) { (void)
 int flag_get(int array, int bit) { (void)array; (void)bit; return 1; }
 int32_t game_effect_water(int32_t x, int32_t z) { (void)x; (void)z; return 0; }
 int32_t game_effect_floor(int32_t x, int32_t y, int32_t z, int *inside) { (void)x; (void)z; *inside = y > 0; return 0; }
+void game_flash_light(void) { }
 int game_flame_hits(int32_t x, int32_t y, int32_t z, int dir) { (void)x; (void)y; (void)z; (void)dir; return 0; }
 int game_effect_touches(int32_t x, int32_t y, int32_t z, int r) { (void)x; (void)y; (void)z; (void)r; return 0; }
 // owner kind 4: something that walks along x and is turned by 90 degrees
