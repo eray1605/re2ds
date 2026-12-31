@@ -432,11 +432,23 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
   of 16 (`SquareRoot0` of dx² + dz², the height not counted), 0 beyond; type 1 is a
   direction (the place as vector). Light matrix row = -gain * unit(character - light),
   colour matrix = colours << 4, back colour = the ambient, the RGB code 0x808080: a channel
-  is ambient / 256 + sum colour / 256 * gain * falloff * (N . L) times the texture. Light 2
-  is black in every room on disc 1. **DS:** the hardware lights 0-2 per character
+  is ambient / 256 + sum colour / 256 * gain * falloff * (N . L) times the texture. The
+  place that counts is that of the character's **part 0**, the hip (part + 0x5c), not his feet:
+  the light's direction depends on the height. Light 2
+  is black in every room on disc 1: it is the slot for the **light of a shot** (`0x80026310`,
+  put back by `0x80026524` before the room objects are drawn, so only the characters get it): for
+  two ticks a point light with range 6000, 1200 in front of Leon, 2400 up, the colour at least
+  255 / 230 / 160, on the second tick half. Effect handlers 0x07 (muzzle flash; not the partner's,
+  whose instance starts in state 1), 0x0E and 0x3E (explosions) and 0x46 (the flamethrower's
+  flame) start it; asking again while it runs does not lengthen it. **Room objects** are lit the
+  same way from their own place (`0x80033f70`; crates 900 higher), with their normals, except
+  those with attribute bit 0x10 and water. A part that has fallen off is lit where it lies (part
+  flag 0x1000, `0x80026c04`; the alligator and the G forms set it for some parts too: not done).
+  **DS:** the hardware lights 0-2 per character
   (`game_light_character`), the ambient as the emission, the vertex normals in the models'
-  display lists (`tools/model2ds.py`, NORMAL before each VTX_16; room objects and doors
-  have none and keep the plain vertex colour). A light brighter than a hardware light can be
+  display lists (`tools/model2ds.py`, NORMAL before each VTX_16; `tools/obj2ds.py` does the same for the room objects, `object_light`;
+  doors have none and keep the plain vertex colour). The shot's light: `game_flash_light`,
+  `flash_record`. A light brighter than a hardware light can be
   (gain 2 and a colour over 128, near it) gives the rest to light 3 from the same direction.
   The DS cannot brighten past the texture (the PS1 can, to twice). Counted from the tables for
   characters everywhere in every camera's view area (every 400 units, 1028 cameras, 200 normals):
@@ -445,8 +457,10 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
   more than 5 % at three: 11C camera 11 (29 %), 206 camera 11 (9 %), 213 camera 8 (5 %, 14 %
   without light 3). Next come 500 and 60D (2-4 %). Not worth more: the highlight mode adds a grey
   from one table for the whole screen instead of multiplying, and brighter textures with
-  dimmer lights would need second palettes and cut the bright texels everywhere. Not compared
-  with the PS1 side by side yet.
+  dimmer lights would need second palettes and cut the bright texels everywhere. Compared by
+  calculation (the PS1's integers against the DS's 5-bit lights, 26 normals, all 266 door arrivals
+  of disc 1 with their cameras): from the hip at most 6 % of full brightness apart, most of it the
+  DS's 32 steps; from the feet, as it was before, up to 43 % and over 10 % at 89 of them.
 - **Model keyframes** (`tools/model2ds.py`): every keyframe carries one turn per bone of the
   model's first EMR set; a later set's EMR may have more or fewer parts - its frames are now
   cut or padded. Before, 26 models (dogs, crows, lickers, the alligator, Mr X, the G forms,
