@@ -204,6 +204,12 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
   (`MASK_NEAR_DEPTH`), drawn without the camera in front of every model; `MaskQuad.group`,
   `FLAGS_MASKS`; the masks are drawn before the models so a full polygon RAM drops models
   rather than masks.
+  **Loading (DS):** while the CPU writes texture memory the 3D hardware reads nothing from it, and
+  it draws from line 214 on. 64 KB of masks take until line 224-235: everybody was grey or invisible
+  for a picture. `show_camera_view` therefore writes at most 96 rows (24 KB, until line 204-215) per
+  vblank, to the end of the mask texture the old view does not use (`mask_at`), and the last 96 rows
+  and the colours in the vblank of the cut. Everything else that loads during play asks
+  `game_texture_wait` first.
 - **Threads** (observed): at room entry `FUN_8004fb28` runs the init script's function 0 in
   thread 0, starts the main script's function 0 in thread 1 and lets all threads run once
   (`0x8004fc5c`); `evt_exec ff` takes a free thread from 2 on. Every frame the main loop (`FUN_8004fbdc`) starts the main script's

@@ -155,6 +155,7 @@ int game_player_damage(int damage);       // 0 hurt, 1 down to 0 HP once (breaks
 int game_player_damage_spare(int damage); // a hit that never kills: 1 when it takes him down to 0 HP
 void game_player_thrown(int dead);        // held until now: gets up from the floor, or dies there
 int game_free_object_textures(void);      // main.c: room objects give their texture memory up
+void game_texture_wait(int bytes);        // main.c: until a texture can be loaded unseen
 void game_player_grabbed(int on);
 void game_player_pose(const Model *set, int anim, int key, int32_t x, int32_t z, int16_t dir);
 void game_player_died(void);              // death animation over
@@ -1288,6 +1289,7 @@ static int load_type(int type)
                 const uint8_t *page = t->tex_data + p * page_size + (p ? wide : 0);
                 glBindTexture(0, t->tex[p]);
                 int clear = *(const uint16_t *)page ? 0 : GL_TEXTURE_COLOR0_TRANSPARENT; // wings, the embryo's legs
+                game_texture_wait(page_size);
                 if (!glTexImage2D(0, 0, GL_RGB256, wide && !p ? TEXTURE_SIZE_256 : TEXTURE_SIZE_128, TEXTURE_SIZE_256, 0,
                                   TEXGEN_TEXCOORD | clear, page + 512))
                     t->drawable = 0; // texture memory full
@@ -1611,6 +1613,7 @@ int enemy_member_get(int slot, int member, int *value)
     case 0x0C: *value = e->y; return 1;
     case 0x0D: *value = e->z; return 1;
     case 0x0F: *value = e->dir / 8; return 1;
+    case 0x11: *value = e->y > 0 ? 0 : (900 - e->y) / 1800; return 1; // the floor: follows the height here: nothing to set
     }
     return 0;
 }
