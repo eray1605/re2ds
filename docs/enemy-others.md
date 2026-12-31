@@ -552,13 +552,13 @@ turning 64 to him or one time in four away, shaking ±120, never into water), 2 
 kills, a light hurt, bounces off), 4 swim `0x801009c0` (450 frames, then it is gone). Who walks or
 runs within 500 treads on it (`0x801003cc`). Dead it is gone at once, but on the floor its shadow stays
 as a stain: `0x80100c60` colours it `bf 10 bf` (green) and `0x8001adc4` does not free it. One that dies in
-the air leaves none (flag `0x400`), one in the water sinks (`0x80100d1c`; on the DS it is gone at once).
+the air leaves none (flag `0x400`), one in the water sinks turning, without blood or sound (`0x80100d1c`, `SPL_SINK`).
 **DS:** `spiderling_stain`.
 
 **DS:** `spider_common`, `spider_shot`, `spider_dies`, `spider_dying`, `spider_dead`,
 `spider_effect` (table `0x8011351c`), `spider_brood`, `spiderling_*`. Not ported: the fall of an even
-variant shot by a heavy weapon (`0x80110134`, `0x80110494`: no room of disc 1 sets one), the drop of
-the small ones over an edge of the floor. Assumed: one zone counter instead of three.
+variant shot by a heavy weapon (`0x80110134`, `0x80110494`: no room of disc 1 sets one). A
+small one that crawls over an edge falls (`0x801006f4`, `SPL_DROP`). Assumed: one zone counter instead of three.
 
 ## 6. Mr. X (type `0x2a`)
 
@@ -780,9 +780,9 @@ from a second table. Items and Leon are the same.
 | licker `0x22` | `0x80107124` (85–125), −10 after flag 4:`0xa4` | `0x80107144` (72–111), −20 |
 | licker `0x24` | `0x80105860` (87–126), −30 after flag 4:`0xa4` | `0x80105840` (100–140), −40 |
 | spider `0x25` | `0x801061cc` (99–129) | `0x801061ec` (49–99) |
-| Mr. X `0x2a` | 20000 + `0x80104660`[case] | 20000 + `0x80104674`[case] (not ported: the case comes from status bits and stage) |
+| Mr. X `0x2a` | 20000 + `0x80104660`[case] | 20000 + `0x80104674`[case] (`ty_life`) |
 | moth `0x3a` | 250 | 200 |
-| alligator, plants, G (`0x23`, `0x2b`, `0x2e`, `0x31`, `0x33`, `0x34`, `0x39`) | own tables | own tables (not ported with them yet) |
+| alligator, plants, G (`0x23`, `0x2b`, `0x2e`, `0x31`, `0x33`, `0x34`, `0x39`) | own tables | own tables (`easy()`) |
 
 ## 11. Ivy (types `0x2e` / `0x39`) and its vines (`0x2f`)
 
@@ -944,8 +944,9 @@ hit routine `0x80101f84` (types by `FUN_80101e40`), death routine `0x80102bf8`.
   HP); blood on him (`0x80103c04`, effect `0x12000`, four ticks); the lunge waits 70 ticks
   again (`obj+0x238`). Mode 4 (it has him) clears the bend.
 - **DS:** all of it (`alligator_*`, enemy.c; `game_object_hang`, `game_slow_motion`,
-  `game_player_unseen`, main.c). Not ported: the cylinder's own polygons flying apart (it just goes
-  after its 9 ticks) and the trembling at its steps (keyframe flags).
+  `game_player_unseen`, main.c). At its steps the picture trembles (`0x801003f0`) and the moves' keys
+  play their own sounds (`FUN_800159c8`; `alligator_keys`). The cylinder's polygons fly apart while it is
+  there for its 9 ticks (`0x80034a34`, table `0x800960e8`; `game_object_burst`, main.c; seen in melonDS).
 
 ## 13. Birkin G2 (type `0x31`)
 
@@ -1042,7 +1043,7 @@ init `0x801004c0`, routine 1 `0x801009b4` dispatches by `variant & 0x3f` (`0x801
   are an even tint of the whole part. The camera stays where it is while he runs Leon through: nothing
   of G2's, the death sequence holds it from its first tick on, whoever the killer is (`0x80190240`:
   `0x800c77d4 | 0x140`; main.c `check_camera_switch`). At key 10 Leon's head gets 48 / `0x101030`, part 0
-  96 / `0x101030` (`0x80106f04`, `leon_blood`). Not done: parts 4 and 5 darker in 500 / 505 (`+0x70`); a shot at the claw takes no HP (5000).
+  96 / `0x101030` (`0x80106f04`, `leon_blood`). Parts 4 and 5 are darker in 500 / 505 (`+0x70`: `0x404040`, `0x606060`); a shot at the claw takes no HP (5000).
   Death: anim 10, then the kill flag (7:`0x17`) the room script checks. Not checked in the game yet.
 
 ## 14. Birkin's last form (type `0x34`)
@@ -1171,8 +1172,9 @@ floor round his block (`0x8010a998`) is nearest to Leon.
 - Any hit kills one (routines 2 and 3 are both `0x80101360`): it falls, anim 4, slides to the bottom of
   the pipe (`0x801013f8`). Leon walking or running within `0x226` of one at his feet treads on it
   (`0x8010018c`, `0x801015b0`): sound 2, blood. The dead stay.
-- **DS:** `roach_*`, `enemy_draw_clinging` (called by Leon's `draw_bone`). Left out: the blood per weapon
-  (`0x8010197c`) – one kind for all – and Leon being pushed out of them (`FUN_80032fb0`). Until December
+- **DS:** `roach_*`, `enemy_draw_clinging` (called by Leon's `draw_bone`). The splash goes by the
+  weapon (`0x8010197c`, `roach_hit_fx`). They do not push Leon: `FUN_80032fb0` only moves their hit zones,
+  and `FUN_800328d4`, which pushes, leaves out what has flag 2, as they have. Until December
   2026 they crawled the wrong way round the pipe, cost 1 HP every 32 ticks and vanished when shot.
   Not seen in the game yet.
 
@@ -1253,7 +1255,8 @@ colour as it is done. Meanwhile it gets up (move 13), then it walks. The unseen 
 is all the adult's. Later its body breathes (`0x801002a8`, table `0x80106308`). Only flag 2:2 stops the
 adult (`0x80100144`), a scene's 2:7 does not. **DS:** `ga_spawn`, `ga_grow_tick`, `ga_shape`; variant 1
 walks at once as there. The script lifts the adult for the picture (cut 7: 1500 above the floor), so what
-it lays starts on `floor_y`. **Not ported:** its eye on part 1 (`0x80113348`, `0x80105ed4`) does not move.
+it lays starts on `floor_y`. Its eye, the third page of part 1
+(`0x80113348`, `0x80105ed4`), looks somewhere else at every key with a sound (`ga_eye`).
 
 **The second tyrant of 702** (type `0x2b`, CDEMD0.EMS sector `0x911`; main table
 `0x80104b44`: init `0x80101b20`, routine 1 `0x80101c64`, hit `0x80102f90`, end `0x8010346c`;
@@ -1316,8 +1319,7 @@ colour 208, 80, 80 of 128; `part_colour`). Parts 0, 3, 5, 7, 13 and 20 burst (`0
 `0x4a`, colour `202038`): every polygon flies along the normal of its first corner (>> 10, times the
 table `0x800960e8`: 180, 354, ... for each tick; `0x8002c868`), the part rises by 10, and at tick 16
 they are gone (`sut_fly`). Shadow 550 x 750; that it goes when he bursts is the DS's choice.
-Not ported: the wait before the death sequence by killer (90 frames for him, `0x8019338c`; the DS waits
-95 for all). The dust under a thrown Leon (`0x4550448`, `0x801041f8`: core effect 4, palette row 10 =
+The wait before the death sequence goes by killer (90 frames for him, `0x8019338c`; `die_rows`, main.c). The dust under a thrown Leon (`0x4550448`, `0x801041f8`: core effect 4, palette row 10 =
 VRAM row 490, a greenish brown) has a palette of effect 0: engine-notes.md, section 5.
 
 ## 17. The partner following Leon (Ada `0x41`)
@@ -1580,8 +1582,9 @@ end. B, he only comes, looks and leaves. `g1_scene_tick`.
 
 **DS**: `g1_looks`, `g1_tremble`, the change in `g1_tick`. The iris moves the texture of its page, not
 single faces. Leon cut down: at key 5 his head gets 64 / `0x202030`, part 0 128 / `0x101030`
-(`0x80106760`; `leon_blood`). Not ported: the moving texture on his head
-(`0x80106bd8`). Not checked in the game yet.
+(`0x80106760`; `leon_blood`). As he screams at the end of the change six
+faces of G1's own head (part 3) show other places of the texture (`0x80106bd8`, script `0x8010750c`;
+`g1_face_tick`, seen in melonDS). The rest not checked in the game yet.
 
 ## 19. Birkin in 509, Leon B (type `0x33`)
 

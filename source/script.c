@@ -1308,6 +1308,9 @@ static void run_thread(Thread *t)
                 game_object_super_reset(t->work_index, dir);
             }
             break;
+        case 0x84: // st_map_hint (0x80054ea4): the map shows where to go next
+            game_map_hint(ins[1]);
+            break;
         case 0x00: case 0x08: case 0x14: case 0x16: case 0x1C: case 0x20: // nop, endif, case, eswitch
         case 0x5D: case 0x6C: // mizu_div_set, rbj_reset: nothing to do on the DS (engine-notes.md)
             break;

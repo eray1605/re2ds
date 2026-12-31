@@ -7,8 +7,11 @@ void sound_init(void);
 // Loads a bank; returns NULL if the file is missing.
 void *sound_bank_load(const char *path);
 void sound_bank_free(void *bank);
-// Plays the sample whose key range contains note; returns the DS channel or -1.
+// Plays the sample whose key range contains note; returns the DS channel or -1. volume: what the
+// distance leaves of 127, times the tone's own. note + SOUND_HIGHER: a semitone higher.
+#define SOUND_HIGHER 0x100
 int sound_play(const void *bank, int note, int volume, int pan);
+int sound_play_flat(const void *bank, int note); // heard the same everywhere, only the tone's volume
 // Length in DS frames (60 Hz) of the sample for note, 0 if none.
 int sound_frames(const void *bank, int note);
 void sound_settings(int percent, int one_channel); // the options menu: the effects' volume 0-100, mono

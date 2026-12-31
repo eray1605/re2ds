@@ -147,7 +147,7 @@ must be drawn in front of Leon so he disappears behind the table.
 | Movies | `str2ds.py` | FFmpeg decodes the video; 256×128 frames at 15 fps plus the sound |
 | Inventory | `menu2ds.py`, `itps2ds.py` | item icons, item pictures and names (from the PS1 program) |
 | Effects | `esp2ds.py`, `resp2ds.py` | blood, sparks, smoke, casings |
-| "YOU DIED" | `die2ds.py` | the picture when Leon dies |
+| "YOU DIED" | `die2ds.py` | the blood and the writing when Leon dies, and their sound |
 
 ### Who runs them
 
