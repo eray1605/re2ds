@@ -2575,10 +2575,11 @@ static const uint8_t *flash_record(const uint8_t *L)
     return r;
 }
 
-static int channel5(int c, float k)
+// colour c of 255 times k (2^20 = one of a light's 31 steps), 0-31
+static int channel5(int c, int32_t k)
 {
-    int v = (int)(c * k + 0.5f);
-    return v > 31 ? 31 : v < 0 ? 0 : v;
+    int v = (c * k + (1 << 19)) >> 20;
+    return v > 31 ? 31 : v;
 }
 
 static void model_colour(void);
@@ -2645,12 +2646,12 @@ static int light_leon(void)
 
 static int light_at(const uint8_t *L, int32_t x, int32_t y, int32_t z)
 {
-    float dim = (float)light_dim / 31.0f;
+    // whole numbers: up to 22 times a character (enemy.c, light_part_alone)
+    int dim = light_dim;
     light_dim = 31;
     glMaterialf(GL_AMBIENT, RGB15(0, 0, 0));
     glMaterialf(GL_SPECULAR, RGB15(0, 0, 0));
-    int diffuse = (int)(31 * dim);
-    lit_diffuse = RGB15(diffuse, diffuse, diffuse);
+    lit_diffuse = RGB15(dim, dim, dim);
     glMaterialf(GL_DIFFUSE, lit_diffuse);
     if (!L) { // the death's own light, or no table: the vertex colour as before
         int c[3] = { 255, 255, 255 };
@@ -2660,7 +2661,7 @@ static int light_at(const uint8_t *L, int32_t x, int32_t y, int32_t z)
                 if (c[k] > 255)
                     c[k] = 255;
             }
-        lit_glow = RGB15((int)(c[0] * dim) >> 3, (int)(c[1] * dim) >> 3, (int)(c[2] * dim) >> 3);
+        lit_glow = RGB15(c[0] * dim / 31 >> 3, c[1] * dim / 31 >> 3, c[2] * dim / 31 >> 3);
         glMaterialf(GL_EMISSION, lit_glow);
         return 0;
     }
@@ -2669,48 +2670,58 @@ static int light_at(const uint8_t *L, int32_t x, int32_t y, int32_t z)
     for (int i = 0; i < 3; i++) {
         const uint8_t *col = L + 4 + 3 * i;
         const uint8_t *pp = L + 16 + 6 * i;
-        float p[3], d[3], falloff = 1.0f;
-        for (int k = 0; k < 3; k++)
-            p[k] = (float)(int16_t)(pp[2 * k] | pp[2 * k + 1] << 8);
+        if (!(col[0] | col[1] | col[2]))
+            continue;
+        int32_t p[3], d[3], k = L[0] * dim << 12; // gain * dim * falloff
+        for (int c = 0; c < 3; c++)
+            p[c] = (int16_t)(pp[2 * c] | pp[2 * c + 1] << 8);
         if (L[1 + i]) { // a direction
-            for (int k = 0; k < 3; k++)
-                d[k] = p[k];
+            for (int c = 0; c < 3; c++)
+                d[c] = p[c] >> 3; // its length does not count; the squares have to fit
         } else {
-            int range = (L[34 + 2 * i] | L[35 + 2 * i] << 8) >> 4;
+            int32_t range = (L[34 + 2 * i] | L[35 + 2 * i] << 8) >> 4;
             if (!range)
                 continue;
-            d[0] = (float)((x - (int32_t)p[0]) >> 4);
-            d[1] = (float)((y - (int32_t)p[1]) >> 4);
-            d[2] = (float)((z - (int32_t)p[2]) >> 4);
-            float dist = sqrtf(d[0] * d[0] + d[2] * d[2]);
-            if (dist >= (float)range)
+            d[0] = (x - p[0]) >> 4;
+            d[1] = (y - p[1]) >> 4;
+            d[2] = (z - p[2]) >> 4;
+            if (abs(d[0]) >= range || abs(d[2]) >= range)
                 continue;
-            falloff = ((float)range - dist) / (float)range;
+            int32_t dist = (int32_t)sqrt32(d[0] * d[0] + d[2] * d[2]);
+            if (dist >= range)
+                continue;
+            k = L[0] * dim * div32((range - dist) << 12, range);
         }
-        float len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-        if (len <= 0.0f)
+        int32_t most = abs(d[0]) | abs(d[1]) | abs(d[2]);
+        if (!most)
             continue;
-        float k = (float)L[0] * falloff * 31.0f / 256.0f * dim;
+        for (; most < 2048; most <<= 1) // close by: its length in whole numbers is too rough
+            for (int c = 0; c < 3; c++)
+                d[c] *= 2;
+        int32_t len = (int32_t)sqrt32(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        if (k > 1 << 23) // times 255 it has to fit
+            k = 1 << 23;
         int r = channel5(col[0], k), g = channel5(col[1], k), b = channel5(col[2], k);
         if (!(r | g | b))
             continue;
-        glLight(i, RGB15(r, g, b), floattov10(d[0] / len * 0.998f), floattov10(d[1] / len * 0.998f),
-                floattov10(d[2] / len * 0.998f));
+        for (int c = 0; c < 3; c++)
+            d[c] = div32(d[c] * 511, len);
+        glLight(i, RGB15(r, g, b), d[0], d[1], d[2]);
         bits |= POLY_FORMAT_LIGHT0 << i;
         // brighter than a light can be (gain 2: 213, 100, 206, 40E, 11C): the rest from light 3, the same way
         if (!(bits & POLY_FORMAT_LIGHT3)) {
             int more[3];
-            for (int c = 0; c < 3; c++)
-                more[c] = channel5(1, (float)col[c] * k - 31.0f);
+            for (int c = 0; c < 3; c++) {
+                int32_t v = (col[c] * k + (1 << 19) - (31 << 20)) >> 20;
+                more[c] = v > 31 ? 31 : v < 0 ? 0 : v;
+            }
             if (more[0] | more[1] | more[2]) {
-                glLight(3, RGB15(more[0], more[1], more[2]), floattov10(d[0] / len * 0.998f),
-                        floattov10(d[1] / len * 0.998f), floattov10(d[2] / len * 0.998f));
+                glLight(3, RGB15(more[0], more[1], more[2]), d[0], d[1], d[2]);
                 bits |= POLY_FORMAT_LIGHT3;
             }
         }
     }
-    lit_glow = RGB15(channel5(L[13], dim * 31.0f / 256.0f), channel5(L[14], dim * 31.0f / 256.0f),
-                     channel5(L[15], dim * 31.0f / 256.0f));
+    lit_glow = RGB15((L[13] * dim + 128) >> 8, (L[14] * dim + 128) >> 8, (L[15] * dim + 128) >> 8);
     glMaterialf(GL_EMISSION, lit_glow);
     return bits;
 }

@@ -1,6 +1,6 @@
 # re2ds – checklist of what is still missing
 
-As of 2026-12-31, branch `feature/reverb`. Every room of Leon's disc 1 loads,
+As of 2026-12-31, branch `feature/checklist-2`. Every room of Leon's disc 1 loads,
 its scripts run without an unknown opcode or a hang in `tests/script_host.c`, and every enemy type the
 rooms spawn has a handler; nobody has played Leon A through since the enemies were rewritten.
 What is left is mostly details (B) and testing (C); a tick with "not seen in the game yet" means
@@ -99,7 +99,8 @@ Enemies:
 - [x] All: distance between enemies per type, pushed out of each other and out of boxes. **Done, not seen in the game yet** (section 19 of enemy-others.md; left: the lickers' radius for walls).
 - [x] Zombies: water puts out the flames under its surface (`burn_flames`). **Done, not seen in the game yet**.
 - [x] Spiders: states, hits by weapon, legs, death, small ones from the PS1 code. **Done, not seen in the game yet** (section 5 of enemy-others.md lists what is left out).
-- [ ] Crow: the speed of a bolt that nails it is a guess (bowgun, not Leon's). — `crow_*`. Source: enemy-others.md. **S** (the foot that slid in the hop is **done**, not seen in the game yet.)
+- [x] Crow: the speed of a bolt that nails it is a guess. Left so: only the bowgun does it, and Leon never has one. The foot that slid in the hop is done, not seen in the game yet.
+- [x] The alligator's 22 parts and a zombie's legs left standing are lit each where it is (`lit_apart`); the light is worked out in whole numbers. Alligator compared in melonDS, legs and the moth's burning wings (lamps no longer turned) not seen in the game yet.
 - [x] Licker: shot off a wall it flies out from it, with the PS1's animations; its three body cylinders on a wall. **Done, not seen in the game yet**.
 - [x] Mr X (B) walks round a wall he is stuck at (`FUN_8010110c`). **Done, not seen in the game yet**.
 - [x] Cockroaches (40B): damage and the place on Leon's body as on the PS1; they also crawled the wrong way round the pipe. — `roach_*`, `enemy_draw_clinging`. Source: enemy-others.md 15. **S** **Done, not seen in the game yet**
@@ -242,4 +243,4 @@ Leon B:
 - [x] Into `develop`: PR #41 (lockers, puzzles, upper screen), the item window, the stairs; released as PR #44. **Done**
 - [x] `feature/checklist` (sound volumes, map hints, jumping down, small effects): PR #45, released as PR #46. **Done**
 - [x] `feature/room-lights` (room lights, the first licker): PR #47, released as PR #48. **Done**
-- [ ] `feature/reverb` into `develop`: tested, pull request open. The music and sound files must be converted again (`tools/build_assets.sh`).
+- [x] `feature/reverb`: merged (PR 49) and released (PR 50). The music and sound files must be converted again (`tools/build_assets.sh`).

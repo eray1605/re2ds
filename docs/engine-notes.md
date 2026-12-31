@@ -442,10 +442,15 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
   whose instance starts in state 1), 0x0E and 0x3E (explosions) and 0x46 (the flamethrower's
   flame) start it; asking again while it runs does not lengthen it. **Room objects** are lit the
   same way from their own place (`0x80033f70`; crates 900 higher), with their normals, except
-  those with attribute bit 0x10 and water. A part that has fallen off is lit where it lies (part
-  flag 0x1000, `0x80026c04`; the alligator and the G forms set it for some parts too: not done).
+  those with attribute bit 0x10 and water. A part with flag 0x1000 is
+  lit from its own place (`0x80026c04`, the part's +0x5c) instead of part 0's: one that has fallen
+  off, all 22 of the alligator (`0x801005a4`), parts 1-7 of a zombie whose legs are left standing
+  (`0x80106cf8`). The G forms do not: `0x80102014`, `0x80104ffc`, `0x80101b94` set 0x1000 in his and
+  Leon's obj+0, not in a part. **DS:** `lit_apart`, `light_part_alone` (enemy.c), 0.7-1.1 ms a frame
+  for the alligator. A light set while a part's matrix is current needs the camera's
+  (`light_from_camera`): the moth's burning wings had turned the lamps for the rest of its body.
   **DS:** the hardware lights 0-2 per character
-  (`game_light_character`), the ambient as the emission, the vertex normals in the models'
+  (`game_light_character`, in whole numbers), the ambient as the emission, the vertex normals in the models'
   display lists (`tools/model2ds.py`, NORMAL before each VTX_16; `tools/obj2ds.py` does the same for the room objects, `object_light`;
   doors have none and keep the plain vertex colour). The shot's light: `game_flash_light`,
   `flash_record`. A light brighter than a hardware light can be
