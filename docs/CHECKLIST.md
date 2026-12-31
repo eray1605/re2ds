@@ -1,6 +1,6 @@
 # re2ds – checklist of what is still missing
 
-As of 2026-12-31, branch `feature/checklist-2`. Every room of Leon's disc 1 loads,
+As of 2026-12-31, branch `feature/checklist-3`. Every room of Leon's disc 1 loads,
 its scripts run without an unknown opcode or a hang in `tests/script_host.c`, and every enemy type the
 rooms spawn has a handler; nobody has played Leon A through since the enemies were rewritten.
 What is left is mostly details (B) and testing (C); a tick with "not seen in the game yet" means
@@ -72,6 +72,8 @@ Scripts, room and sound:
 - [x] Room lights compared with the original: characters are lit from the hip (before: from the feet, up to 43 % off), room objects are lit too (before: always at full brightness), a shot, an explosion and the flamethrower light up everybody near for two ticks. **Done**, calculated for all 266 door arrivals (at most 6 % apart) and seen in melonDS. Left: models cannot get brighter than their texture (over 5 % of the light lost only at 11C camera 11, 206 camera 11, 213 camera 8), the alligator's and the G forms' long parts are not lit one by one. — `game_light_character`, `object_light`, `game_flash_light`, main.c. Source: engine-notes.md, Room lights.
 - [x] The first licker (204) and 10B's went hunting as soon as they had landed: on the PS1 they lie low until the scene's second signal, then raise the head and listen. **Done**, seen in melonDS for 204 (`licker_hang`, enemy.c; enemy-others.md 4).
 - [x] At a camera cut Leon could be missing for one picture while the masks were written into the texture memory: now by DMA in the vblank. **Done** (`show_camera_view`, main.c).
+- [x] At a cut to one of 210 cameras (masks of more than 128 rows) everybody was still grey or invisible for one picture, and the old view's masks showed scraps of the new ones: the masks load in pieces that fit into the vblank, beside those still shown (`mask_write`); enemies, effects and objects that load during play wait for the vblank too (`game_texture_wait`). **Done**, seen and measured in melonDS (all loads end by line 215; drawing starts at 214).
+- [x] Member `0x11` (the floor) of enemies was unknown to the scripts (617, 601: positions kept over a scene). — `enemy_member_get`.
 - [x] No reverb: on the PS1 nearly all music has it, in every room, only 5 dB below the dry sound; the effects have it in 17 rooms (200, 117, 302, 304, most of stage 4, 60D ...). **Done** (`reverb.c`, engine-notes.md "Reverb"): 98 % the same as the SPU's calculation (`tests/reverb_host.c`), the DS's mixer output recorded in melonDS and right; not heard on a real DS yet, nor its CPU time measured there (0.65-0.8 ms of a 60 Hz frame in melonDS).
 - [x] Every sound played at full volume: the PS1's tones have their own (30 to 127, 125 are silent), weapons get 10 more, a step is by chance a semitone higher, casings sound from where they fall. **Done, not heard in the game yet** (`SoundEntry.volume`, `sound_at`, `leon_step`). See: menu clicks and voices are softer than before, the shots stand out, nothing important is too quiet beside the music.
 - [x] The map's hints where to go next (`st_map_hint`; 301, 304, 30B, 603). **Done** (`game_map_hint`): the upper screen turns to that floor for 12 seconds, the room blinks; Y goes back. See: at the end of these scenes.
@@ -178,17 +180,17 @@ Leon A, in the order of the game:
 - [ ] 20E: walk past the mirror. See: Leon's reflection in the right place and size.
 - [ ] 207: enter, leave, come back. See: four zombies each time, with sound (memory is tight here).
 - [ ] 301: the scene in the cell, then the creature. See: Ben's chest bulges and bursts, the embryo comes out and crawls off, the scene runs to its end; on coming back Ben lies there torn open. 300: so does Irons.
-- [ ] 303: the G adult. See: it lays embryos, swings, dies; nothing unseen bites Leon (the unseen embryo that brings the model walked and bit for 15 each time, fixed).
+- [x] 303: the G adult. See: it lays embryos, swings, dies; nothing unseen bites Leon (the unseen embryo that brings the model walked and bit for 15 each time, fixed). **31 December 2026, in melonDS, a ROM that plays itself, magnum:** intro, embryos, blows, death with melting.
 - [ ] 302, 405, 407: spiders on floor, walls, ceiling; get hit by the poison. See: the spit flies, Leon is poisoned, a herb cures it, dead ones fall.
 - [ ] 304 to 508: let the partner be bitten, and let her die once. See: she follows, aims, limps, is thrown, and her death ends the game.
-- [ ] 40A: the alligator, once with the gas cylinder and once by running. See: it surfaces in cameras 0 and 1, chases, Leon is thrown at a touch, it takes the cylinder in its jaws and crawls on, a shot blows it up (camera 5, slow motion, the upper jaw flies off, it stays lying); without the cylinder, shot in camera 8, it backs away in camera 9 and the way is free.
+- [ ] 40A: the alligator, once with the gas cylinder and once by running. See: it surfaces in cameras 0 and 1, chases, Leon is thrown at a touch, it takes the cylinder in its jaws and crawls on, a shot blows it up (camera 5, slow motion, the upper jaw flies off, it stays lying); without the cylinder, shot in camera 8, it backs away in camera 9 and the way is free. **31 December 2026, in melonDS, a ROM that plays itself, magnum:** surfacing, chase, the cylinder in its jaws, the shot at it that kills it. Not caught in a picture: the explosion itself, the jaw flying off. Left: the way without the cylinder.
 - [ ] 40B: cockroaches. See: they crawl on the pipe's wall with their legs to it, fly at Leon, hang on his parts and move with them; they cost no health, but many of them for long kill him; keys shake them off; a shot or a step kills one.
-- [ ] 500, 505, 509: G2. See: he walks, strikes, seizes Leon, changes, dies; the room's script goes on.
+- [x] 500, 505, 509: G2. See: he walks, strikes, seizes Leon, changes, dies; the room's script goes on. **31 December 2026, in melonDS, a ROM that plays itself, magnum:** 500's scene and claws, 509 from the intro over the change to his death. 505 is on the way (its G2 stands outside the car).
 - [ ] 603, 605, 609, 60F, 616: lickers `0x24` and zombies in the laboratory. See: as above.
-- [ ] 60A, 60B, 60E, 610: Ivy and the vines; use the flamethrower. See: the vines on her sway, lash and hold Leon; swipe, spit (petals open), hold with acid, free by mashing; she leans over to a Leon behind her; petals stay open from half her health; at his last health she bites his head off; the vines fall with her, burn (flame round) or are torn off (rocket); burning room vines free the way.
-- [ ] 613, 614: moth and larvae. See: it flies and poisons, larvae crawl and spit, the room is usable afterwards.
-- [ ] 702: the tyrant's second form with the partner's rocket scene. See: he enters, charges, stabs; the rocket scene ends him.
-- [ ] 617: the last form. See: both phases and the change between them.
+- [ ] 60A, 60B, 60E, 610: Ivy and the vines; use the flamethrower. See: the vines on her sway, lash and hold Leon; swipe, spit (petals open), hold with acid, free by mashing; she leans over to a Leon behind her; petals stay open from half her health; at his last health she bites his head off; the vines fall with her, burn (flame round) or are torn off (rocket); burning room vines free the way. **31 December 2026, in melonDS, a ROM that plays itself, magnum:** 60B: she stands, strikes, dies by magnum. Left: vines, flamethrower, seizing.
+- [ ] 613, 614: moth and larvae. See: it flies and poisons, larvae crawl and spit, the room is usable afterwards. **31 December 2026, in melonDS, a ROM that plays itself, magnum:** 613: she wakes, flies, sprays, lands, dies. Left: the larvae, 614.
+- [x] 702: the tyrant's second form with the partner's rocket scene. See: he enters, charges, stabs; the rocket scene ends him. **31 December 2026, in melonDS, a ROM that plays itself, magnum:** entry, charge, stab, the rocket launcher, the shot with its cameras, the explosion.
+- [x] 617: the last form. See: both phases and the change between them. **31 December 2026, in melonDS, a ROM that plays itself, magnum:** entry through the ceiling, both forms, the change between them. His end not yet.
 - [ ] Ending: movie, picture, results, reward, clear data. See: time, saves, rank, the weapons earned, then the slot for the clear data and the title; load it: the opening, the other scenario's start, the weapons in the item box.
 - [ ] Options: every page with buttons and touch. See: volumes and mono at once, TYPE A does not turn Leon to an enemy, TYPE C does and L goes to the next one; kept after switching off; RESET goes to the title.
 - [ ] EASY: bullets ×120 at the start, three sprays in the box, the rookie file under L. The Browning, the custom handgun (hold A: three rounds) and the gatling gun: flash, casings, sound.
@@ -207,8 +209,8 @@ Leon B:
 
 - [ ] Start B at NEW GAME and play it through. See: its own opening and start in 104.
 - [ ] 109, 10C, 10D, 20C, 20D, 507, 602, 604: Mr X. See: five blows, going down under fire, getting up, finishing a weak Leon.
-- [ ] 219, 303: G1. See: change, pipe swings, the railing at the end.
-- [ ] 509: type `0x33`. See: intro, leap, seizing Leon, end.
+- [ ] 219, 303: G1. See: change, pipe swings, the railing at the end. **31 December 2026, in melonDS, a ROM that plays itself, magnum:** 303: intro, change, pipe blows. Left: his end at the railing, 219.
+- [x] 509: type `0x33`. See: intro, leap, seizing Leon, end. **31 December 2026, in melonDS, a ROM that plays itself, magnum:** intro, blows, his fall and escape. Seizing Leon not seen.
 - [ ] 704: the train with the last Birkin and four tentacles. See: he advances, his tentacles strike, the end scene.
 
 ## D. Technical

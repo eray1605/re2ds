@@ -299,6 +299,8 @@ void roomfx_load(int stage, int room)
     }
 }
 
+void game_texture_wait(int bytes); // main.c: until a texture can be loaded unseen
+
 // texture and palettes on first use, the room's within the budget
 static int upload(Effect *f)
 {
@@ -320,6 +322,7 @@ static int upload(Effect *f)
     }
     glGenTextures(1, &f->tex);
     glBindTexture(0, f->tex);
+    game_texture_wait(bytes);
     if (!glTexImage2D(0, 0, GL_RGB16, TEXTURE_SIZE_256, f->e->log2 - 3, 0,
                       TEXGEN_TEXCOORD | GL_TEXTURE_COLOR0_TRANSPARENT, f->texels)) {
         glDeleteTextures(1, &f->tex);
