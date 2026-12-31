@@ -109,6 +109,7 @@ static int play(const char *room, int function, const char *answers, int how, co
     return asked;
 }
 
+#ifndef COMBINE_HOST
 int main(int argc, char **argv)
 {
     const char *pictures = argc > 1 ? argv[1] : NULL;
@@ -146,3 +147,4 @@ int main(int argc, char **argv)
     printf("%d wrong\n", wrong);
     return wrong != 0;
 }
+#endif

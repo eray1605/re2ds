@@ -15,6 +15,7 @@ const char *item_name(int item);     // "" if unknown
 int menu_frame(uint32_t down, int hp);
 void menu_focus(int on);
 int menu_has_focus(void);
+int menu_files_touched(uint32_t down); // the button for the documents on the status screen
 // messages (room texts, items) in the text box; A / B / touch closes them
 void menu_message(const char *text);
 // the question is about a switch in the picture, its middle there: the pen moves it (x < 0: none)

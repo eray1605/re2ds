@@ -290,10 +290,12 @@ static int is_weapon(int item) { return item >= 0x01 && item <= 0x13; }
 
 // Leon's own item, in a box of its own (the PS1's slot 10, 0x800cc660): the
 // status screen puts the lighter there while flag 3:0xa2 is set (0x80063fd8);
-// Ada's is the film (table 0x800a139c), Hunk's and To-fu's the G-virus (0x800a12b4)
+// Claire's is the lockpick (row 1 of table 0x800a12b4); Ada's is the film, Sherry's a picture (table 0x800a139c), Hunk's and To-fu's the G-virus (0x800a12b4)
 #define SEL_SPECIAL INV_SLOTS
 #define ITEM_LIGHTER 0x2F
 #define ITEM_FILM 0x57
+#define ITEM_LOCKPICK 0x30
+#define ITEM_PICTURE 0x31
 #define ITEM_G_VIRUS 0x52
 static InvSlot special_slot;
 
@@ -303,6 +305,10 @@ static int special_item(void)
         return ITEM_FILM;
     if (game_player_type() == PLAYER_HUNK || game_player_type() == PLAYER_TOFU)
         return ITEM_G_VIRUS;
+    if (game_player_type() == PLAYER_SHERRY)
+        return ITEM_PICTURE;
+    if (game_claire())
+        return ITEM_LOCKPICK;
     return flag_get(3, 0xA2) ? ITEM_LIGHTER : 0;
 }
 
@@ -467,9 +473,27 @@ static void draw_picture(void)
 
 static void draw_message(void);
 
+// the way to the documents, in the head line
+#define FILES_X 92
+#define FILES_W 72
+static const char files_name[] = "Files (L)";
+
+int menu_files_touched(uint32_t down)
+{
+    touchPosition t;
+    if (!focus || !(down & KEY_TOUCH))
+        return 0;
+    touchRead(&t);
+    return t.py < HEAD_H && t.px >= FILES_X && t.px < FILES_X + FILES_W;
+}
+
 static void redraw(void)
 {
     screen_ground("Items", focus && !message);
+    if (focus && !message) {
+        panel(FILES_X, 0, FILES_W, HEAD_H - 1, 7, 24);
+        text(FILES_X + (FILES_W - text_width(files_name)) / 2, 3, files_name, low_white);
+    }
     if (!picture_buf || !picture)
         for (int i = 0; i < inventory_slots(); i++)
             draw_slot(i);
@@ -532,12 +556,12 @@ void menu_init(void)
         portrait_w = p[0];
         portrait_h = p[1];
         portrait = (uint8_t *)(p + 2);
-        name_offs = (const uint16_t *)(portrait + 4 * portrait_w * portrait_h); // Leon's, Ada's, Hunk's, To-fu's
+        name_offs = (const uint16_t *)(portrait + 6 * portrait_w * portrait_h); // Leon's, Ada's, Hunk's, To-fu's, Claire's, Sherry's
         names = (const char *)(name_offs + num_names);
         free_colours();
         for (int k = 0; k < num_icons * ICON_W * ICON_H; k++)
             icons[k] = now_colour[icons[k]];
-        for (int k = 0; k < 4 * portrait_w * portrait_h; k++)
+        for (int k = 0; k < 6 * portrait_w * portrait_h; k++)
             portrait[k] = now_colour[portrait[k]];
     }
     FILE *pf = fopen("nitro:/menu/pictures.bin", "rb");
@@ -1147,7 +1171,7 @@ void menu_hud(const uint8_t *map, int fresh, int hp)
             for (int k = 0; k < 2; k++)
                 hud_at(k ? HUD_WEAPON_X - 2 : HUD_STATE_X - 3, y)[0] = MENU_GROUND + 14,
                 hud_at(k ? HUD_WEAPON_X - 1 : HUD_STATE_X - 2, y)[0] = MENU_GROUND;
-        int n = who == PLAYER_ADA ? 1 : who == PLAYER_HUNK ? 2 : who == PLAYER_TOFU ? 3 : 0;
+        int n = who == PLAYER_ADA ? 1 : who == PLAYER_HUNK ? 2 : who == PLAYER_TOFU ? 3 : who == PLAYER_SHERRY ? 5 : game_claire() ? 4 : 0;
         int h = portrait_h < HUD_H - 4 ? portrait_h : HUD_H - 4;
         for (int y = 0; y < h; y++)
             for (int x = 0; x < portrait_w; x++)
@@ -1330,6 +1354,39 @@ static int combine(int a, int b)
         game_menu_sound(SND_RELOAD);
         return 1;
     }
+    // the grenade launcher and another kind of rounds change places (operations 7 / 8): the
+    // launcher's item is the kind it holds, 15 below its rounds'
+    for (int k = 0; k < 2; k++) {
+        InvSlot *w = k ? y : x, *m = k ? x : y;
+        if (w->item < 0x09 || w->item > 0x0B || m->item < 0x18 || m->item > 0x1A)
+            continue;
+        InvSlot was = *w;
+        w->item = m->item - 15;
+        w->count = m->count;
+        m->item = was.count ? was.item + 15 : 0;
+        m->count = was.count;
+        snprintf(info, sizeof(info), "%s loaded.", item_name(w->item));
+        game_menu_sound(SND_RELOAD);
+        return 1;
+    }
+    // a chemical makes six grenades into flame or acid rounds (operations 9 / 10)
+    for (int k = 0; k < 2; k++) {
+        InvSlot *m = k ? y : x, *c = k ? x : y;
+        if (m->item != 0x18 || (c->item != 0x24 && c->item != 0x25))
+            continue;
+        int made = c->item == 0x24 ? 0x19 : 0x1A;
+        if (m->count <= 6) {
+            m->item = (uint8_t)made;
+            c->item = c->count = 0;
+        } else {
+            m->count -= 6;
+            c->item = (uint8_t)made;
+            c->count = 6;
+        }
+        snprintf(info, sizeof(info), "%s made.", item_name(made));
+        game_menu_sound(SND_SELECT);
+        return 1;
+    }
     for (unsigned i = 0; i < sizeof(mixes) / sizeof(mixes[0]); i++) {
         if (!((x->item == mixes[i][0] && y->item == mixes[i][1]) ||
               (y->item == mixes[i][0] && x->item == mixes[i][1])))
@@ -1497,12 +1554,13 @@ static int message_input(uint32_t down)
             msg_answer = pen;
         else if ((down & KEY_B) && msgtop_cancel(msg_kind) >= 0)
             msg_answer = pen = msgtop_cancel(msg_kind);
-        if (msg_answer != old || pen >= 0)
-            game_menu_sound(SND_CURSOR);
         if (pen >= 0 || (down & KEY_A)) {
+            game_menu_sound(SND_SELECT);
             message_answered();
             return 1;
         }
+        if (msg_answer != old)
+            game_menu_sound(SND_CURSOR);
         return msg_answer != old;
     }
     if (msg_kind == MSG_YES_NO && (down & (KEY_LEFT | KEY_RIGHT))) {
@@ -1521,6 +1579,8 @@ static int message_input(uint32_t down)
                 } else if (down & KEY_B) {
                     msg_answer = 1;
                 }
+                // 0x8002fcfc. The PS1 leaves it out where the text does not ask for it (0x20, 0x40)
+                game_menu_sound(msg_answer ? SND_BACK : SND_SELECT);
             }
             message_answered();
         }

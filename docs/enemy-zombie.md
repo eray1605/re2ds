@@ -426,7 +426,7 @@ Sequence over the sub state `obj+6`:
 
 - The crawler tables in detail.
 - The acid rounds (weapon 11, Claire's): 1 HP every 8 frames, swaying, an arm melting off
-  (`0x80105d48`, `0x80106250`). Not ported, Leon has no grenade launcher.
+  (`0x80105d48`, `0x80106250`). Not ported: they only take the damage.
 - What an enemy's door AOT (room 410, SAT `0x42`) and water AOTs (SAT bit 1) do on the DS.
 - Hits, weapon damage, death and head shots: see [damage.md](damage.md).
 

@@ -26,10 +26,15 @@ static char *data;
 static SubClip clips[MAX_CLIPS];
 static SubLine lines[MAX_LINES];
 static int num_clips, num_lines;
+static char last_key[16];        // find's last question
 
 void subs_init(void)
 {
     uint32_t size;
+    free(data); // the other player's
+    data = NULL;
+    num_clips = num_lines = 0;
+    last_key[0] = 0;
     char *raw = asset_load("nitro:/subs/subs.txt", &size);
     if (!raw)
         return;
@@ -70,7 +75,6 @@ void subs_init(void)
 static const SubClip *find(const char *key)
 {
     // asked every frame for the same clip: remember the last answer
-    static char last_key[16];
     static const SubClip *last;
     if (!key)
         return NULL;

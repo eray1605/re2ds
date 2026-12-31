@@ -12,7 +12,7 @@ int music_playing(void);
 void music_room(int stage, int room);
 void music_pair(int main, int sub);   // a MAIN / SUB pair as in the table (0xFF none)
 void music_table_set(int stage, int room, int main, int sub); // sce_bgmtbl_set
-void music_table_reset(int which);               // new game: the starting table of scenario A 0, B 1, the extra modes 2
+void music_table_reset(int which);               // new game: its table, 0 Leon A, 1 Claire A, 2 Leon B, 3 Claire B, 4 the extra modes
 int music_table_get(uint8_t *out, int max);      // the room pairs for a save; bytes
 void music_table_put(const uint8_t *in, int max);   // from a save
 void music_control(int id, int op, int type, int volume, int pan); // sce_bgm_control

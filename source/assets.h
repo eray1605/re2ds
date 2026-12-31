@@ -1,10 +1,16 @@
 // re2ds - loading converted data from NitroFS (see formats.h)
 #pragma once
 
+#include <stdio.h>
+
 #include "formats.h"
 
 // Loads a whole file into a new 32-byte aligned buffer; returns NULL on error.
 void *asset_load(const char *path, uint32_t *size_out);
+// Claire is played: her disc's files (nitro:/claire/, tools/build_claire.sh) come before Leon's. An
+// empty one there says that she has none where he has one.
+extern int asset_claire;
+FILE *asset_open(const char *path); // for reading; NULL: no such file
 void *asset_alloc(uint32_t size); // ... only the buffer; asset_free
 // Called when the heap has no room for a file: gives back what can be loaded again, 1 if there was
 // any (then it is tried once more). Set by main.c.

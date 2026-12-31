@@ -20,7 +20,7 @@ Effort per phase: S (days), M (1–3 weeks), L (1–2 months), XL (several month
 | door animations (DO2) | 55 | 3.4 MB | |
 | menu graphics (TIM/PIX) | ~50 | 11 MB | inventory, items, maps, files |
 
-Disc 2 (Claire) has the same structure.
+Disc 2 (Claire) has the same structure; `COMMON` is the same bytes.
 
 ## DS limits and what follows from them
 
@@ -63,7 +63,7 @@ Disc 2 (Claire) has the same structure.
   `0x800442cc`), hurt and killed by enemies without a grab (PLD animations 2–5).
 - Done as well: the rocket launcher, the custom weapons, the gatling gun, headless and split
   zombies, pushing objects, the side pack, the control types A and C.
-- Open: Claire's weapons (grenade launcher, bowgun, Spark Shot).
+- Done: Claire's weapons (grenade launcher, bow gun, Colt, Spark Shot).
 
 ### Phase 4 – enemies (XL) – every type of disc 1 there, details open
 - Done: zombies with the original AI, path zones, hits, falling, dying, eating, people moved
@@ -92,10 +92,13 @@ Disc 2 (Claire) has the same structure.
 - Done: player and converter (`tools/str2ds.py`, `source/movie.c`, paced by a tick clock); the
   opening; every in-game movie of disc 1 at its `movie_on` (movie table `0x8009a578`),
   including the ending.
-- Open: Claire's movies (disc 2).
+- Claire's movies: those that are hers throughout. Open: the ones that share most pictures with
+  Leon's (a format that keeps a shared picture once, or the ROM grows past 512 MB).
 
 ### Phase 8 – all scenarios (M)
-- Disc 2 (Claire) through the same pipeline.
+- Disc 2 (Claire): converted by `tools/build_claire.sh` into `nitrofiles/claire/` (only what differs
+  from Leon's), chosen at NEW GAME; rooms, model, voices, enemies, weapons. Open: Sherry, what
+  the A game hands to the other's B game.
 - Scenarios A/B (Leon's are there) with the clear data between the discs, the zapping system.
 - 4th Survivor, Tofu (both are there, on disc 1), extra costumes.
 

@@ -16,6 +16,7 @@ Output menu/items.bin:
 
 Usage: python3 -I menu2ds.py SLES_009.72 ST0.TIM ITEMALL.PIX out.bin
 """
+import os
 import struct
 import sys
 
@@ -85,6 +86,10 @@ def main():
     # To-fu's is the white field at (0, 180), 39 x 20, twice, under the name at (42, 180), 39 x 10
     portrait += bytes(nearest(pal2[img[(180 + (y if y < 10 else y % 20)) * w + (42 + min(x, 37) if y < 10 else min(x, 38))]])
                       for y in range(ph) for x in range(pw))
+    # Claire's and Sherry's: the same places of ST1.TIM
+    tim = open(os.path.join(os.path.dirname(sys.argv[2]), "ST1.TIM"), "rb").read()
+    img, pal2 = tim[o + 12:], struct.unpack_from(f"<{cw}H", tim, 20 + 4 * cw)
+    portrait += bytes(nearest(pal2[img[(210 + y) * w + x0 + x]]) for x0 in (0, 0x2C) for y in range(ph) for x in range(pw))
     out += pix[:count * 1200] + struct.pack("<HH", pw, ph) + portrait
     out += struct.pack(f"<{len(offs)}H", *offs) + blob
     open(sys.argv[4], "wb").write(out)

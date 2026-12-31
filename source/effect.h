@@ -24,4 +24,7 @@ void effect_blood(int kind, int32_t x, int32_t y, int32_t z, int16_t dir, int sp
 void effect_tick(void);         // once per game tick
 int effect_count(void);         // sprites alive (one quad each)
 void effect_draw(const int32_t cam_from[3], const int32_t cam_to[3]);
+// a small star at a room position, equally large on the screen from everywhere; size 1..GLINT_SIZE
+#define GLINT_SIZE 8
+void effect_glint(const int32_t cam_from[3], const int32_t cam_to[3], const int32_t at[3], int size);
 extern int effect_status, effect_spawned; // diagnostics
