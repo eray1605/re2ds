@@ -1,6 +1,6 @@
 # re2ds – checklist of what is still missing
 
-As of 2026-12-31, branch `feature/room-lights`. Every room of Leon's disc 1 loads,
+As of 2026-12-31, branch `feature/reverb`. Every room of Leon's disc 1 loads,
 its scripts run without an unknown opcode or a hang in `tests/script_host.c`, and every enemy type the
 rooms spawn has a handler; nobody has played Leon A through since the enemies were rewritten.
 What is left is mostly details (B) and testing (C); a tick with "not seen in the game yet" means
@@ -72,7 +72,7 @@ Scripts, room and sound:
 - [x] Room lights compared with the original: characters are lit from the hip (before: from the feet, up to 43 % off), room objects are lit too (before: always at full brightness), a shot, an explosion and the flamethrower light up everybody near for two ticks. **Done**, calculated for all 266 door arrivals (at most 6 % apart) and seen in melonDS. Left: models cannot get brighter than their texture (over 5 % of the light lost only at 11C camera 11, 206 camera 11, 213 camera 8), the alligator's and the G forms' long parts are not lit one by one. — `game_light_character`, `object_light`, `game_flash_light`, main.c. Source: engine-notes.md, Room lights.
 - [x] The first licker (204) and 10B's went hunting as soon as they had landed: on the PS1 they lie low until the scene's second signal, then raise the head and listen. **Done**, seen in melonDS for 204 (`licker_hang`, enemy.c; enemy-others.md 4).
 - [x] At a camera cut Leon could be missing for one picture while the masks were written into the texture memory: now by DMA in the vblank. **Done** (`show_camera_view`, main.c).
-- [ ] No reverb. — sound.c, music.c. Source: engine-notes.md. **L**
+- [x] No reverb: on the PS1 nearly all music has it, in every room, only 5 dB below the dry sound; the effects have it in 17 rooms (200, 117, 302, 304, most of stage 4, 60D ...). **Done** (`reverb.c`, engine-notes.md "Reverb"): 98 % the same as the SPU's calculation (`tests/reverb_host.c`), the DS's mixer output recorded in melonDS and right; not heard on a real DS yet, nor its CPU time measured there (0.65-0.8 ms of a 60 Hz frame in melonDS).
 - [x] Every sound played at full volume: the PS1's tones have their own (30 to 127, 125 are silent), weapons get 10 more, a step is by chance a semitone higher, casings sound from where they fall. **Done, not heard in the game yet** (`SoundEntry.volume`, `sound_at`, `leon_step`). See: menu clicks and voices are softer than before, the shots stand out, nothing important is too quiet beside the music.
 - [x] The map's hints where to go next (`st_map_hint`; 301, 304, 30B, 603). **Done** (`game_map_hint`): the upper screen turns to that floor for 12 seconds, the room blinks; Y goes back. See: at the end of these scenes.
 - [x] A part dropped by a script did not turn back at walls (101, 500: `piece_at_wall`); the moth walks at half speed on half of its steps (613). **Done, not seen in the game yet.**
@@ -241,4 +241,5 @@ Leon B:
 
 - [x] Into `develop`: PR #41 (lockers, puzzles, upper screen), the item window, the stairs; released as PR #44. **Done**
 - [x] `feature/checklist` (sound volumes, map hints, jumping down, small effects): PR #45, released as PR #46. **Done**
-- [ ] `feature/room-lights` (room lights, the first licker) into `develop`: tested, pull request open. The object files must be converted again (`tools/build_assets.sh`).
+- [x] `feature/room-lights` (room lights, the first licker): PR #47, released as PR #48. **Done**
+- [ ] `feature/reverb` into `develop`: tested, pull request open. The music and sound files must be converted again (`tools/build_assets.sh`).

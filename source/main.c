@@ -1543,6 +1543,7 @@ static int load_room(int stage, int id)
     void *old_bank = room_bank;
     snprintf(path, sizeof(path), "nitro:/sound/room%d%02x0.bin", stage, id);
     room_bank = sound_bank_load(path);
+    sound_room(room_bank);
     // the extra modes have sets of their own, in five rooms (0x800187a0: mask bit 31 for bit 0)
     snprintf(path, sizeof(path), "nitro:/room/room%d%02x0_rbj%s.bin", stage, id, flag_get(FLAG_EXTRA_MODE) ? "_x" : "");
     if (!model_load(&rbj, path) && rbj.data) {
@@ -4023,7 +4024,7 @@ static void leon_sound(const void *bank, int sound) // at Leon
 
 static void leon_step(const void *bank, int sound) // every other one by chance a semitone higher (0x80057d94)
 {
-    leon_sound(bank, rand() & 1 ? sound | SOUND_HIGHER : sound);
+    leon_sound(bank, SOUND_ECHO | (rand() & 1 ? sound | SOUND_HIGHER : sound));
 }
 
 void game_player_voice(int sound)
@@ -4033,7 +4034,7 @@ void game_player_voice(int sound)
 
 void game_player_thud(void) // the floor's sound of a fall (its first is a step, then a running one)
 {
-    leon_sound(room_bank, floor_sound() + 2);
+    leon_sound(room_bank, SOUND_ECHO | (floor_sound() + 2));
 }
 
 // FUN_8003cf38: bites under 41 count 1.5 times; at the first drop below 0 by
@@ -7334,7 +7335,7 @@ static void object_fall_tick(int n)
         if (objects[n].pos[1] > objects[n].fall_ground) {
             objects[n].pos[1] = objects[n].fall_ground;
             objects[n].fall = 3;
-            leon_sound(room_bank, floor_sound() + 1);
+            leon_sound(room_bank, SOUND_ECHO | (floor_sound() + 1));
         }
         break;
     }

@@ -187,7 +187,7 @@ typedef struct {
 
 // ---------------------------------------------------------------------------
 // Sound bank: sound/doorNN.bin (tools/vab2ds.py), one per door file DOORNN.DO2
-//   SoundBankHeader, SoundEntry[count], then PCM (8-bit when reserved is 1,
+//   SoundBankHeader, SoundEntry[count], then PCM (8-bit with SOUND_8BIT,
 //   else 16-bit; offset and size in bytes). Each entry covers a
 //   key range of the PS1 VAB; the door program keys on note 60 (open) and
 //   61 (close).
@@ -196,8 +196,10 @@ typedef struct {
 typedef struct {
     uint32_t magic;
     uint16_t count;
-    uint16_t reserved;
+    uint16_t flags;
 } SoundBankHeader;
+#define SOUND_8BIT 1
+#define SOUND_REVERB_ROOM 2 // a room's bank: its effects have reverb (RDT header byte 6)
 
 typedef struct {
     uint8_t note_lo, note_hi;
@@ -206,7 +208,8 @@ typedef struct {
     uint32_t size;          // bytes of 16-bit PCM
     uint8_t volume;         // 0-127: the tone's own, for a sound at a place
     uint8_t volume_flat;    // for one heard the same everywhere (the PS1 counts it twice)
-    uint8_t unused[2];
+    uint8_t reverb;         // it feeds the room's reverb, where there is one
+    uint8_t unused;
 } SoundEntry;               // 16 bytes
 
 // ---------------------------------------------------------------------------
