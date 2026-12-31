@@ -540,6 +540,7 @@ tools/build_assets.sh <extracted disc dir> [ROOM1000 ROOM1010 ...]
 | doors | `vab2ds.py`, `do2ds.py` | COMMON/DOOR/DOORnn.DO2 | `sound/doorNN.bin`, `door/doorNN_*` |
 | enemy sounds | `enemse2ds.py` | COMMON/SOUND/ENEMSE.VBS | `sound/enemseNN.bin` |
 | core sounds/voice | `vab2ds.py --vb` | CORE00.EDH/VB | `sound/core00.bin` |
+| title sounds | `vab2ds.py --vb` | CORE11.EDH/VB | `sound/core11.bin` |
 | weapon sounds | `vab2ds.py` | ARMSnn.EDH/VB | `sound/armsNN.bin` |
 | music | `bgm2ds.py` (+ `--table`) | MAINxx.BGM, INIT_TBL.DAT | `music/*.bin`, `bgm_table.bin` |
 | inventory | `menu2ds.py`, `itps2ds.py` | ST0.TIM, ITEMALL.PIX, ITPS.ITP | `menu/items.bin`, `pictures.bin` |

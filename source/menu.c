@@ -55,10 +55,10 @@ static int picture_loaded = -1;
 static int num_pictures, picture_w, picture_h;
 static int picture;                    // item whose picture covers the slots (0 = none)
 
-// Menu sounds from CORE00 (PS1 bank 4; the status screen plays 0x404..0x40A):
-// by length 4 is the short cursor blip, 5 / 6 select and back, 7 the "no"
-// blip, 8 the long reload click (assignment by ear, not traced to the calls).
-enum { SND_CURSOR = 4, SND_SELECT = 5, SND_BACK = 6, SND_NO = 7, SND_RELOAD = 8 };
+// Menu sounds from CORE00 (PS1 bank 4): 4 the cursor, 5 back, 6 select (0x80065d00 the status
+// screen's commands, the same in TITLE.BIN, CONFIG.BIN and MEM_CARD.BIN), 7 "no" (0x80066a80),
+// 8 the long reload click.
+enum { SND_CURSOR = 4, SND_BACK = 5, SND_SELECT = 6, SND_NO = 7, SND_RELOAD = 8 };
 void game_menu_sound(int sound);
 void game_lower_menu(int on);        // main.c: the lower screen is the menus' / the game's again
 void game_player_heal(int item, int amount); // main.c: HP up, to the maximum

@@ -132,6 +132,7 @@ static uint8_t *obj_data;             // room<id>_obj.bin
 static int obj_count, obj_tex_count;
 static int obj_tex[MAX_OBJECTS];
 static uint8_t obj_tex_state[MAX_OBJECTS]; // 0 not uploaded, 1 uploaded, 2 no room for it
+static uint8_t obj_tex_half[MAX_OBJECTS];  // to be uploaded at half the size (plan_object_textures)
 static int obj_tex_used;              // bytes uploaded in this room
 // How a texture of a see-through or animated model is drawn (upload_object_texture)
 #define OBJ_FRAMES 16
@@ -141,6 +142,7 @@ static struct {
     uint8_t palettes;  // frames: obj_tex with the palettes of frame[]
     uint8_t veils;     // frames: textures with an alpha per texel in frame[]
     uint8_t shift;     // the veils are this much smaller (2^-shift)
+    uint8_t half;      // obj_tex has half the width and height
     uint8_t level;     // what they take from the picture on average (red + green + blue)
     int frame[OBJ_FRAMES];
 } obj_look[MAX_OBJECTS];
@@ -285,6 +287,7 @@ static int health_level(void) { return player.hp < 21 ? 2 : player.hp < 101 || p
 int game_player_type(void) { return player.type; }
 
 static void *voice_bank;            // the player's voice (CORE00, Ada's CORE0E; PS1 bank 4)
+static void *title_bank;            // the title screen's in its place (CORE11), only there
 static void *weapon_bank;         // ARMSnn (PS1 bank 1): the shot is sound 0
 
 static void room_sound(int sound) // heard the same everywhere
@@ -711,6 +714,7 @@ static void load_objects(int stage, int id)
         textures = MAX_OBJECTS;
     DC_FlushRange(obj_data, size);
     obj_tex_count = textures;
+    memset(obj_tex_half, 0, sizeof(obj_tex_half));
 }
 
 static void model_colour(void);
@@ -849,6 +853,39 @@ static int upload_veils(int i, const uint8_t *px, const uint16_t *pal, int w, in
     return 1;
 }
 
+// A picture at half the width and height: of each four texels the one nearest to their average, so
+// that the palette stays. NULL: no memory
+static uint8_t *halved(const uint8_t *px, const uint16_t *pal, int w, int h, int clear)
+{
+    uint8_t *out = aligned_alloc(32, w * h / 4), *to = out;
+    if (!out)
+        return NULL;
+    for (int y = 0; y < h; y += 2)
+        for (int x = 0; x < w; x += 2) {
+            const uint8_t *at = px + y * w + x, four[4] = { at[0], at[1], at[w], at[w + 1] };
+            int n = 0, sum[3] = { 0, 0, 0 }, best = 0, least = INT32_MAX;
+            for (int k = 0; k < 4; k++) {
+                if (clear && !four[k])
+                    continue;
+                n++;
+                for (int c = 0; c < 3; c++)
+                    sum[c] += pal[four[k]] >> 5 * c & 31;
+            }
+            for (int k = 0; n >= 2 && k < 4; k++) {
+                if (clear && !four[k])
+                    continue;
+                int off = 0;
+                for (int c = 0; c < 3; c++)
+                    off += abs((pal[four[k]] >> 5 * c & 31) * n - sum[c]);
+                if (off < least)
+                    least = off, best = four[k];
+            }
+            *to++ = best; // (0 with three clear ones)
+        }
+    DC_FlushRange(out, w * h / 4);
+    return out;
+}
+
 // The texture of model n. A model with OBJ_ATTR_BLEND lets the background through where its colours
 // have bit 15 (water, glass, light), and one with ins[3] = 0x82 walks through palettes of 16 colours
 // that lie one after another in its CLUT row (FUN_8003353c copies them to the one it is drawn with).
@@ -920,8 +957,18 @@ static void upload_object_texture(int n)
             return;
         }
     }
-    if (obj_tex_used + size + 512 <= OBJ_TEX_BUDGET)
+    if (!obj_tex_half[i] && obj_tex_used + size + 512 <= OBJ_TEX_BUDGET)
         obj_look[i].solid = object_image(&obj_tex[i], GL_RGB256, w, h, clear, px, pal, 256);
+    if (!obj_look[i].solid && w >= 16 && h >= 16 && obj_tex_used + size / 4 + 512 <= OBJ_TEX_BUDGET) {
+        uint8_t *small = halved(px, pal, w, h, clear); // better blurred than not there (room 112's fourth shelf)
+        if (small)
+            obj_look[i].solid = object_image(&obj_tex[i], GL_RGB256, w / 2, h / 2, clear, small, pal, 256);
+        free(small);
+        if (obj_look[i].solid) {
+            obj_look[i].half = 1;
+            size /= 4;
+        }
+    }
     if (!obj_look[i].solid) {
         obj_tex_state[i] = 2;
         return;
@@ -956,11 +1003,44 @@ int game_free_object_textures(void)
     return freed;
 }
 
+// Eleven rooms have more textures than their budget (112: 180 KB), and the last ones stayed
+// away: the largest go at half the size until the placed models' fit, those of items last
+static void plan_object_textures(void)
+{
+    uint8_t want[MAX_OBJECTS] = { 0 }; // 1 a model of the room, 2 an item's
+    int need = obj_tex_used;
+    for (int n = 0; n < obj_count; n++) {
+        int i = object_entry(n)[0] | object_entry(n)[1] << 8;
+        if (!objects[n].placed || objects[n].hidden || i >= obj_tex_count || obj_tex_state[i])
+            continue;
+        const uint8_t *e = obj_data + 8 + 8 * i;
+        if (!want[i])
+            need += (e[0] | e[1] << 8) * (e[2] | e[3] << 8) + 512;
+        if (want[i] < 2)
+            want[i] = is_item_model(n) ? 2 : 1;
+    }
+    for (int kind = 1; kind <= 2; kind++)
+        while (need > OBJ_TEX_BUDGET) {
+            int large = -1, bytes = 128 * 64 - 1; // (smaller ones gain little)
+            for (int i = 0; i < obj_tex_count; i++) {
+                const uint8_t *e = obj_data + 8 + 8 * i;
+                int size = (e[0] | e[1] << 8) * (e[2] | e[3] << 8);
+                if (want[i] == kind && !obj_tex_half[i] && size > bytes)
+                    large = i, bytes = size;
+            }
+            if (large < 0)
+                break;
+            obj_tex_half[large] = 1;
+            need -= bytes * 3 / 4;
+        }
+}
+
 // textures of the placed models: those of items first
 static void upload_objects(void)
 {
     if (!obj_data || !objects_ready)
         return;
+    plan_object_textures();
     for (int pass = 0; pass < 2; pass++)
         for (int n = 0; n < obj_count; n++)
             if (objects[n].placed && !objects[n].hidden && is_item_model(n) == !pass)
@@ -1449,7 +1529,11 @@ static void draw_objects(void)
             }
             if (obj_look[tex].alpha < 31)
                 glPolyFmt(POLY_ALPHA(obj_look[tex].alpha) | cull_models | POLY_ID(OBJ_POLY_ID + n % 4) | lights);
+            if (obj_look[tex].half)
+                veil_matrix(1);
             draw_object_faces(n, list, 0, 0);
+            if (obj_look[tex].half)
+                veil_matrix(0);
         }
         if (obj_look[tex].veils) {
             glBindTexture(0, obj_look[tex].frame[frame % obj_look[tex].veils]);
@@ -1509,7 +1593,11 @@ void game_draw_attached(int who, int bone)
         } else if (!m[2]) {
             model_colour(); // no normals: not the last colour the character's lights left
         }
+        if (obj_look[tex].half)
+            veil_matrix(1);
         glCallList((const u32 *)(obj_data + list)); // else in the light of who holds it
+        if (obj_look[tex].half)
+            veil_matrix(0);
         if (unlit)
             game_light_part(NULL);
         glPopMatrix(1);
@@ -5026,7 +5114,8 @@ void game_item_use(int item)
 
 void game_menu_sound(int sound)
 {
-    sound_play_flat(voice_bank, sound);
+    if (!title_bank || sound_play_flat(title_bank, sound) < 0)
+        sound_play_flat(voice_bank, sound);
 }
 
 void game_blood(int kind, int32_t x, int32_t y, int32_t z, int16_t dir, int speed, int32_t floor_y)
@@ -6532,11 +6621,11 @@ static int difficulty_screen(void)
             sel ^= 1;
             game_menu_sound(4);
         } else if (down & (KEY_A | KEY_START)) {
-            game_menu_sound(5);
+            game_menu_sound(6);
             easy_chosen = sel;
             return 1;
         } else if (down & KEY_B) {
-            game_menu_sound(7);
+            game_menu_sound(5);
             return 0;
         }
     }
@@ -6548,6 +6637,37 @@ static void title_frame(void)
     music_frame();
 }
 
+static void title_sounds(int on)
+{
+    if (on && !title_bank) {
+        title_bank = sound_bank_load("nitro:/sound/core11.bin"); // 0x80190118: 17 of table 0x800a0118
+    } else if (!on) {
+        sound_bank_free(title_bank); // breaks off what still sounds of it
+        title_bank = NULL;
+    }
+}
+
+// LOAD GAME and a new game's start (0x801909b4, 0x80191b98): the announcer, a white flash of 16
+// frames, then 252 to black, as long as he speaks. Any button ends it here.
+static void title_leave(const char *picture)
+{
+    uint32_t layers = REG_DISPCNT & (DISPLAY_BG0_ACTIVE | DISPLAY_SPR_ACTIVE);
+    if (!title_bank)
+        return;
+    REG_DISPCNT &= ~(DISPLAY_BG0_ACTIVE | DISPLAY_SPR_ACTIVE);
+    show_title(picture);
+    sound_play_flat(title_bank, 0);
+    for (int i = 0; i < 16 + 252; i++) {
+        setBrightness(1, i < 16 ? 16 - i : -(i - 16) * 16 / 252);
+        swiWaitForVBlank();
+        scanKeys();
+        if (i >= 16 && (keysDown() & (KEY_A | KEY_B | KEY_START | KEY_TOUCH)))
+            break;
+    }
+    setBrightness(1, -16);
+    REG_DISPCNT |= layers;
+}
+
 // PRESS ANY BUTTON, then LOAD GAME / NEW GAME / OPTION (TITLE.BIN 0x80190b80). Returns the line.
 enum { TITLE_LOAD, TITLE_NEW, TITLE_OPTION };
 static int title_screen(void)
@@ -6556,6 +6676,7 @@ static int title_screen(void)
     uint32_t layers = REG_DISPCNT & (DISPLAY_BG0_ACTIVE | DISPLAY_SPR_ACTIVE);
     REG_DISPCNT &= ~(DISPLAY_BG0_ACTIVE | DISPLAY_SPR_ACTIVE);
     bgShow(bg_id);
+    title_sounds(1);
     show_title("press");
     setBrightness(1, 0);
     setBrightness(2, -16); // no map yet: the upper screen stays black
@@ -6566,7 +6687,7 @@ static int title_screen(void)
         if (keysDown() & (KEY_A | KEY_B | KEY_START | KEY_X | KEY_Y | KEY_TOUCH))
             break;
     }
-    game_menu_sound(5);
+    game_menu_sound(6);
     int sel = any_save() ? TITLE_LOAD : TITLE_NEW, shown = -1;
     for (;;) {
         if (sel != shown) {
@@ -6584,7 +6705,8 @@ static int title_screen(void)
                 game_menu_sound(7); // nothing to load
                 continue;
             }
-            game_menu_sound(5);
+            if (sel != TITLE_LOAD) // that has the announcer (title_leave)
+                game_menu_sound(6);
             if (sel == TITLE_OPTION) { // 0x80191660
                 int reset = options_run(title_frame);
                 if (reset)
@@ -6714,10 +6836,13 @@ static void start_game(void)
             extra_type = n == 2 ? PLAYER_HUNK : n == 3 ? PLAYER_TOFU : 0;
             if (extra_type)
                 easy_chosen = 0; // there are none on EASY
+            title_leave(easy_chosen ? "easy" : "normal");
             break;
         }
+        title_leave("load");
         int n = pick_slot("Load which file?", 0);
         if (n >= 0) {
+            title_sounds(0);
             // a clear data starts with it as well (OPENING.BIN 0x801bf734), but for the extra modes'
             if (!saves[n].saves && saves[n].stage != EXTRA_STAGE)
                 play_opening(saves[n].room == START_B_ROOM);
@@ -6726,6 +6851,7 @@ static void start_game(void)
             return;
         }
     }
+    title_sounds(0);
     if (!extra_type)
         play_opening(scenario_b_chosen);
     setBrightness(2, 0);
@@ -8067,9 +8193,21 @@ static void update_weapon_model(void)
 
 // Everything that hangs on who is played: model, skin, voice. The textures follow with the next
 // room's (load_room), so this comes before it.
+static void voice_file(int voice)
+{
+    static int voice_of = -1;
+    if (voice_of == voice)
+        return;
+    char path[32];
+    sound_bank_free(voice_bank);
+    snprintf(path, sizeof(path), "nitro:/sound/core%02x.bin", voice);
+    voice_bank = sound_bank_load(path);
+    voice_of = voice;
+}
+
 static void player_files(void)
 {
-    static int voice_of = -1, skin_of = -1;
+    static int skin_of = -1;
     char path[40];
     if (skin_of != player.type) {
         asset_free(leon_skin);
@@ -8089,12 +8227,7 @@ static void player_files(void)
         pose_anim = -1;
     }
     int voice = player.type == PLAYER_ADA || player.type == PLAYER_HUNK || player.type == PLAYER_TOFU ? player.type : 0;
-    if (voice_of != voice) {
-        sound_bank_free(voice_bank);
-        snprintf(path, sizeof(path), "nitro:/sound/core%02x.bin", voice);
-        voice_bank = sound_bank_load(path);
-        voice_of = voice;
-    }
+    voice_file(voice);
 }
 
 static void player_change(void) // at a door, before the new room
@@ -8876,7 +9009,7 @@ static const RoomBox *box_in_front(int shape)
     int32_t pz = player.z - ((CLIMB_REACH * sinLerp(player.dir)) >> 12);
     for (int i = 0; i < room.header->num_boxes; i++) {
         const RoomBox *b = &room.boxes[i];
-        if (b->shape != shape || !(b->floors & floor_bit))
+        if (b->shape != shape || !(b->floors & floor_bit) || !(b->flag & BOX_PLAYER)) // off: 112's floor before it breaks
             continue;
         if (px >= b->x && px <= b->x + b->w && pz >= b->z && pz <= b->z + b->d)
             return b;
@@ -9150,6 +9283,7 @@ int main(void)
         movie_play("titlel");
     movie_end();
     setBrightness(1, -16);
+    voice_file(0); // the menus before the first room click too
     start_game();
 
     // pmMainLoop() services calico's power management (lid, reset, ARM7 messages);
@@ -9188,7 +9322,7 @@ int main(void)
         // SELECT during play: the options (0x80025058), not while the script holds him
         if (!paused && !menu_has_focus() && (down & KEY_SELECT) && !flag_get(1, 0x19) && !flag_get(2, 7) &&
             die.step == DIE_OFF && player.state != ST_DEAD && !term.active && !pickup && !drawer_asking && !drawer_look) {
-            game_menu_sound(5);
+            game_menu_sound(6);
             if (options_run(choice_frame))
                 reset_game();
             map_was_shown = 0;

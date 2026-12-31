@@ -1,6 +1,6 @@
 # re2ds – checklist of what is still missing
 
-As of 2026-12-31, branch `feature/checklist-3`. Every room of Leon's disc 1 loads,
+As of 2026-12-31, branch `feature/title-sounds`. Every room of Leon's disc 1 loads,
 its scripts run without an unknown opcode or a hang in `tests/script_host.c`, and every enemy type the
 rooms spawn has a handler; nobody has played Leon A through since the enemies were rewritten.
 What is left is mostly details (B) and testing (C); a tick with "not seen in the game yet" means
@@ -232,6 +232,9 @@ Leon B:
 - [x] Doors no walk reached (`tools/reachability.py` names 49 of 265): walked again with the engine's own collision code, with climbing, jumping down, ladders and lifts; what is left is meant to be shut or opened by a script. **Done, by calculation.**
 - [x] Jumping down from a ledge: Leon came down 1000 too short, always one floor, and never onto an object. In 603 he could not get from the gangway to the ground, where the lift's scene waits for him. **Done** (`fall_tick`, `fall_ground`, main.c; engine-notes.md 10), walked in melonDS: gangway, two steps, crate, ground.
 - [x] `sca_id_set` wiped the shape of a box (112's ledges became walls). **Done, by the PS1's code** (`game_set_box_flag`). See: 112, the shelves can be climbed and jumped down from on both sides.
+- [x] The title and its menus were silent, select and back were swapped. **Done** (bank `CORE11`, announcer, flash and fade), every key's sound checked in melonDS. The sounds must be converted again (`tools/build_assets.sh`).
+- [x] 112: with A at the edge of the gallery Leon jumped down before the floor broke, without sound, dust and planks. **Done** (`box_in_front` asks for flag `0x8000`; also for 306 and 509), before and after seen in melonDS.
+- [x] 112: the fourth shelf was invisible, and objects of ten more rooms could be: no texture memory left. **Done** (`plan_object_textures`), every object placed on entering the eleven rooms has its texture in melonDS.
 - [x] tests/door_host.c does not link any more. **Done** (all 37 door files run).
 - [x] A warning for skipped opcodes, unmodelled members and silent banks in a debug build: `make clean && make WARN=1`, once each on the emulator's debug output; `-DSCRIPT_WARN` in the host tests (`script_warn`, script.c). **Done**, seen on the host only; no opcode of the rooms' first functions is skipped by mistake.
 - [x] Converted files older than their converters: `leon.bin` and the 19 `leon_wNN.bin` in `nitrofiles/` were from before the vertex normals, so neither the room lights nor any colour of the material (death, blood on his parts, poison) reached Leon. Converted again; the enemies' files and the room animations were up to date. The masks of room 100 were still of the old form (`RMK1`): the engine left them all out, nothing in the picture hid Leon there. After a change in `tools/` convert everything that uses it. **Done, not seen in the game yet.** See: Leon is lit like the zombies beside him, e.g. in 100, 103, 200. 100: he goes behind the wreck and the other things in front.
