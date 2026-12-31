@@ -343,7 +343,7 @@ static void run_thread(DoorThread *t)
             *var(ins[1]) = member_load(p, ins[2]);
             break;
         case 0x36:
-            sound_play(bank, rd16(ins + 2) & 0xFF, 127, 64);
+            sound_play_flat(bank, rd16(ins + 2) & 0xFF);
             break;
         case 0x4D: { // door_model_set
             if (ins[1] >= MAX_PARTS)
@@ -483,7 +483,7 @@ int door_frame(void)
 void door_end(void)
 {
     if (close_sound)
-        sound_play(bank, 1, 127, 64);   // FUN_80013c94
+        sound_play_flat(bank, 1);   // FUN_80013c94
     if (tex_id >= 0) {
         glDeleteTextures(1, &tex_id);
         tex_id = -1;

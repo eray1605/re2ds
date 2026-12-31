@@ -129,6 +129,7 @@ void game_enemy_part_fx(int slot, const uint8_t *ins, int drop); // sce_parts_bo
 void game_fade_set(int n, int kind, int step);   // sce_fade_set
 void game_fade_adjust(int n, int level);         // sce_fade_adjust
 void game_player_heal(int item, int amount);     // plc_heal (and the status screen's herbs)
+void game_map_hint(int n);                       // st_map_hint: the map shows a room to go to (1-4)
 void game_partner_hp(int hp);                    // scd_op_89: the partner's HP (and the kept one)
 void game_movie(int n);                     // movie_on: plays movie table entry n
 // sce_em_set: enemy / character in slot `slot` (enemy.c)

@@ -1,5 +1,5 @@
 // Host test: room scripts + enemy.c with the real model files.
-// Build: cc -Itests/stubs -Isource tests/enemy_host.c source/script.c source/enemy.c -o build/enemy_host
+// Build: cc -Itests/stubs -Isource tests/enemy_host.c source/script.c source/enemy.c source/plc.c -o build/enemy_host -lm
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -144,6 +144,7 @@ void game_music_scale(int p) { (void)p; }
 void game_espr_task(int k, int i) { (void)k; (void)i; }
 void game_mirror_set(const uint8_t *ins) { (void)ins; }
 void game_partner_hp(int hp) { (void)hp; }
+void game_map_hint(int n) { (void)n; }
 void game_enemy_effect(int id, int sub, int32_t x, int32_t y, int32_t z, int size, int dir_re2) { (void)id; (void)sub; (void)x; (void)y; (void)z; (void)size; (void)dir_re2; if (getenv("TRACE")) printf("  effect %#x\n", id); }
 void game_enemy_effect_at(int handle, int id, int sub, int32_t x, int32_t y, int32_t z, int size, int dir_re2) { (void)handle; (void)size; (void)dir_re2; if (getenv("TRACE")) printf("  effect %#x sub %#x flies from %d %d %d\n", id, sub, (int)x, (int)y, (int)z); }
 void game_enemy_effect_move(int handle, int32_t x, int32_t y, int32_t z) { (void)handle; if (getenv("ACID")) printf("  acid %d at %d %d %d\n", handle, (int)x, (int)y, (int)z); }
@@ -207,6 +208,12 @@ void game_scene_blast(void) { printf("  scene blast\n"); }
 void game_slow_motion(int on) { if (getenv("TRACE")) printf("  slow motion %d\n", on); }
 void game_player_unseen(int on) { if (getenv("TRACE")) printf("  Leon %s\n", on ? "not drawn" : "drawn"); }
 int game_object_point(int n, const int32_t l[3], int32_t o[3]) { (void)n; (void)l; (void)o; return 0; }
+int32_t game_ground(int32_t x, int32_t z, int32_t y) // EDGE=x: a box a floor high ends there
+{
+    (void)z;
+    return getenv("EDGE") && x < atoi(getenv("EDGE")) && y <= -1800 ? -1800 : 0;
+}
+void game_object_burst(int n) { if (getenv("TRACE")) printf("  object %d bursts\n", n); }
 void game_object_hang(int n, int slot, int part) { if (getenv("TRACE")) printf("  object %d on slot %d part %d\n", n, slot, part); }
 int game_cut_shown(void) { return getenv("CUT") ? atoi(getenv("CUT")) : cut_shown; } // CUT: as if that camera were shown
 void game_player_swatted(const Model *set, int first, int kind, int32_t x, int32_t z, int16_t dir) { (void)set; (void)first; (void)x; (void)z; (void)dir; host_swatted = kind < 2; printf("  swatted %d\n", kind); if (getenv("HURT")) host_hurt = atoi(getenv("HURT")); }

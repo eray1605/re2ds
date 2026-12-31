@@ -308,7 +308,7 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
   routines 0–3, 6 type, 7 `obj+0x10e` (Leon: the weapon in hand & `0xfff`), 8 / 9 `obj+0xa` / `0xb`,
   `0x0b`–`0x0d` position, `0x0e`–`0x10` rotation, `0x11` floor, `0x17`–`0x1a` `obj+0x1d4`–`0x1da` (free
   for the scripts), `0x27` / `0x28` `obj+0x118` / `0x11a`. DS: `game_player_member`; one not
-  modelled still counts as a match in `member_cmp`.
+  modelled counts as a match in `member_cmp` for Leon and objects, as none for enemies and the partner.
 - `sce_espr3d_on` (op `0x54`): as `sce_espr_on` (section 5), but three s16 angles before the
   s16 direction (`FUN_8001bc10`).
 - **More opcodes** (observed, November 2026; handler table `0x8009f560`):
@@ -372,9 +372,11 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
     604's scene turns it down and back to 100. **Ported** (`music_scale`).
   - `scd_op_89` (`0x80054b90`, room 410): the partner's HP (+342, +354) and `0x800cc780` to
     200; `st_map_hint` (`0x84`, `0x80054ea4`): opens the status screen on the map
-    (`0x800cd750` = 4) with a hint (301, 304, 30B, 603); `scd_op_1c` does nothing.
-    `scd_op_89` is ported (`game_partner_hp`, enemy-others.md section 17); `st_map_hint` is not:
-    the DS's upper screen shows the map anyway.
+    (`0x800cd750` = 4), where the room to go to blinks with the room bank's sound `0x2b`: byte 1 is
+    1 (30B: page 3, room 21A), 2 (301: page 5, 21A), 3 (603: page 16, 607), 4 (304: page
+    3, 208) (`0x8006ab74`, rooms `0x800a1b6c`); `scd_op_1c` does nothing. `scd_op_89` is ported
+    (`game_partner_hp`, enemy-others.md section 17); so is `st_map_hint`: the DS's map is always on
+    the upper screen, it turns to that page for 12 seconds (`game_map_hint`).
   - **Flag 1:`0x1b`, the bars of the scenes** (observed, December 2026; 128 `set` to 1 and 118 to
     0 in 65 rooms, also the alligator and the second tyrant). `0x8002b8c8`: a level (`0x800d77e5`)
     goes 16 a frame up to 240 while the flag is set, else down to 0, and is the colour of two
@@ -398,7 +400,7 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
     moves it with the parts below it: at the floor all speeds go to a quarter, blood (effect 0);
     the second time it is gone; walls turn it back. Room 101: Kendo's shotgun takes the zombie's
     arm (part 12 bursts, 13 drops); 500: Ada's shot takes a part 7. **Ported** (`enemy_part_bomb`,
-    `burst_list`; `enemy_part_down`, `piece_spin`), but for the walls.
+    `burst_list`; `enemy_part_down`, `piece_spin`, `piece_at_wall`).
   - The lines (`0x77` layer, u16 depth: begin; `0x78` row, s16 x, s16 y; `0x79`: end;
     `0x8002a268` / `0x8002a0ec` / `0x8002a234`): a row of the finished picture copied over itself
     x pixels to the left. 507 (event 7) and 601 (event 14) run a band of 9 / 11 rows, 1–5 / 1–2
@@ -592,8 +594,15 @@ the sound (table `0x800a0010`: 127 ahead, 18 beside); both lose by the distance 
 `0x800a0090`, 250 a step: 16 at 2000, 35 at 6750, 70 from 31750 on); a room box with a flag of
 `0x8400` between the camera and 1500 above the place leaves 65 %. The weapon bank's program 0 gets
 10 more. **DS**: `sound_at` (main.c), the tables as formulas (within 2 of the original's values);
-two volumes become one and a pan. Not ported: the 10 more, a tone's own volume. Leon's steps, voice
-and weapons, the enemies, the partner's shots and `se_on` go through it.
+two volumes become one and a pan. Leon's steps, voice and weapons, the enemies, the partner's shots,
+casings and `se_on` go through it.
+
+**A tone's own volume** (0 to 127, 125 of 3006 are 0 and never heard): libsnd (`0x8007ebf8`)
+multiplies the two volumes by the tone's / 127; it squares the result for the music only. A sound
+heard the same everywhere has no volumes from `FUN_800581c8`: `FUN_80057e3c` passes the tone's own,
+so it counts twice. `vab2ds.py` writes both into the bank (`SoundEntry.volume`, `volume_flat`),
+`sound_play` and `sound_play_flat` use them. A step (`FUN_8005797c`) is by chance a semitone higher
+(`0x80057d94`, `leon_step`).
 
 ## 4. Room objects (items lying around, gates)
 
@@ -677,7 +686,7 @@ hang on the window frames (`0xc0`, `0xc2` …) and fall with `super_reset`.
   (x = frame * 16) to the row at (304, 480 + n) its faces are drawn with (`FUN_80033678`: m = 1
   once, 2 loop, 3 / 4 to and fro); `0x40 | m` would copy a 64 x 64 texture block
   (`FUN_80033840`). Disc 1 uses only `0x82`: the water (4 or 7 frames of 4 ticks), 302, 507, 60A,
-  612. Room 204's object has the mode too, but a texture of 256 colours (DS: left alone).
+  612. Room 204's object has the mode too, but no script ever starts the function that sets it (24): nothing to do.
 - **Type 1 is the water**: a plane of tiles, 1800 x 1800 each, one quad per tile, all showing
   texels 0-63. ins[8] (`obj+0x10e`) picks its shape: columns and rows at `0x80096124`, a bit mask
   per row at `0x80096154` (+ 2 * the byte at `0x80096144`); 15 shapes, checked against the
@@ -840,10 +849,12 @@ Each is named after the room that plays it (room 2040 plays 10, the licker).
    killer. Types in `0x80193550` (`00 10 22 20 30 27 2e 33 31 23 2a 2b 34 36 24`): below `0x20`
    = `0x10`, `0x39` = `0x2e`, unknown = the first; the first form of `0x34` has no wait and
    `0x33`'s camera.
-4. `COMMON/DATA/DIED00.DIE` (TIM 256 × 192, 8 bpp; the rest of the file is graphics for its
-   ripple effect) behind the body, the light flashes red (`0x80190e88`, 170 ticks).
+4. `COMMON/DATA/DIED00.DIE` (TIM 256 × 192, 8 bpp: 64 rows of writing, 128 of blood; the rest of the
+   file is a sound bank with the sound of the blood) behind the body: three splashes of blood that run
+   down and fade (`0x80191490`), then the writing as a grid that rises, drips and waves (`0x801914ec`);
+   DS: died.c, `tools/die2ds.py`. With it the light flashes red (`0x80190e88`, 170 ticks).
    **Without a named killer** (`0x800c77b4 & 0x100` clear: a plain blow, fire, the partner's
-   death) the white comes slowly (+2 instead of +24 a tick), there is no orbit and no red light,
+   death) there is only the writing, no blood, the white comes slowly (+2 instead of +24 a tick), there is no orbit and no red light,
    and the camera variant is `0x801908fc`. Named (`0x800c79a8`): the zombie's bite in its hold,
    the dog from the front, the alligator's meal, the licker's leap, Mr. X's two-handed blow,
    `0x2b` impaling, Ivy's bite, the killing scenes of `0x30`, `0x31`, `0x33`, `0x34`, `0x36`.
@@ -1060,6 +1071,17 @@ that zombie in). An enemy is drawn only while it stands in the view area of the 
 between the camera and it and between Leon and it (`camera_occluded`; many cameras look
 through outer walls), never behind a box the room script switches (`sca_id_set`: windows,
 gates).
+
+**Jumping down** (`pl_move_09`, `0x8003ba78`; a box of shape 10 before Leon, or off a crate): the
+room's move 7 up to key 14, then at once 1000 forward and 550 down (`0x8003bb50`; move 8, the fall, is
+drawn that much higher), and y grows by 30 × 5, 6, 7 ... a tick. Every tick `FUN_8004c348` tells
+what is under him: the highest top at or below his feet of the boxes with flag `0x8000` (not shape 10)
+and of the room's objects, else 0; he lands less than 300 above it, on an object he then stands on it
+(`0x800c79d8`). Meanwhile the boxes of the floor he is passing push him out. The landing, move 9,
+starts on key 4 with the floor's sound + 0; on key 6 follows + 1.
+**DS port:** `fall_tick`, `fall_ground`, `ground_under` (main.c).
+
+`sca_id_set` (`0x800528d8`) sets bits 7-15 of a box's flag and leaves its shape (bits 0-3) alone.
 
 ## 11. Music (BGM)
 

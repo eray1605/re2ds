@@ -687,7 +687,7 @@ static int thrown_step(Instance *n)
         return 0;
     n->y = n->floor;
     if (n->sound) {
-        game_casing_sound(n->sound);
+        game_casing_sound(n->sound, n->x, n->y, n->z);
         n->sound = 0;
     }
     if (n->vy > BOUNCE_MIN) {
@@ -994,13 +994,13 @@ static void run(Instance *n, int handler)
         r->vx = r->vx * 60 / 100;
         r->vy = r->vy * -40 / 100;
         r->vz = rnd() % 4 * 3;
-        game_casing_sound(r->w18 & 0xFF);
+        game_casing_sound(r->w18 & 0xFF, n->x, n->y, n->z);
         break;
     case 0x2D:
         r->p3 = 0x23;
         r->vx = -r->vx;
         r->vz = rnd() % 4 * 3;
-        game_casing_sound(r->w18 & 0xFF);
+        game_casing_sound(r->w18 & 0xFF, n->x, n->y, n->z);
         break;
     case 0x33: // a splash of vomit
         fx_here(n, 3, 0x0F, 0x1400, 0);

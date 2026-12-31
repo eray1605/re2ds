@@ -1,6 +1,6 @@
 # re2ds – checklist of what is still missing
 
-As of 2026-12-30, branch `feature/stairs`. Every room of Leon's disc 1 loads,
+As of 2026-12-30, branch `feature/checklist`. Every room of Leon's disc 1 loads,
 its scripts run without an unknown opcode or a hang in `tests/script_host.c`, and every enemy type the
 rooms spawn has a handler; nobody has played Leon A through since the enemies were rewritten.
 What is left is mostly details (B) and testing (C); a tick with "not seen in the game yet" means
@@ -71,6 +71,14 @@ Scripts, room and sound:
 - [x] Only the first part of each sub effect of a room effect is played. — `roomfx_spawn`. Source: engine-notes.md. **M** **Done, not seen in the game yet:** the parts' programs run as on the PS1, scripted effects have the original's size (they were about three times too small); engine-notes.md section 5.
 - [ ] Room lights were not compared with the original side by side. (Models cannot get brighter than their texture, on the PS1 up to twice: counted, it costs over 5 % of the light only at 11C camera 11, 206 camera 11 and 213 camera 8; what one light has over a hardware light's most now comes from light 3, **done, not seen in the game yet**.) — `game_light_character`, main.c. Source: engine-notes.md, Room lights. **S** to compare
 - [ ] No reverb. — sound.c, music.c. Source: engine-notes.md. **L**
+- [x] Every sound played at full volume: the PS1's tones have their own (30 to 127, 125 are silent), weapons get 10 more, a step is by chance a semitone higher, casings sound from where they fall. **Done, not heard in the game yet** (`SoundEntry.volume`, `sound_at`, `leon_step`). See: menu clicks and voices are softer than before, the shots stand out, nothing important is too quiet beside the music.
+- [x] The map's hints where to go next (`st_map_hint`; 301, 304, 30B, 603). **Done** (`game_map_hint`): the upper screen turns to that floor for 12 seconds, the room blinks; Y goes back. See: at the end of these scenes.
+- [x] A part dropped by a script did not turn back at walls (101, 500: `piece_at_wall`); the moth walks at half speed on half of its steps (613). **Done, not seen in the game yet.**
+- [x] YOU DIED was a picture that faded in: now the blood splashes and runs down with its sound, the writing rises, drips and waves (died.c). **Done, seen in melonDS**, with and without a named killer; the sound's volume not checked.
+- [x] 40A: the picture trembles at the alligator's steps, its moves' keys have their sounds, the cylinder's polygons fly apart. — `alligator_keys`, `game_object_burst`. **Done**; the cylinder seen in melonDS, the rest not yet.
+- [x] G1's face as he screams (303, 219), G2's darker parts (500, 505). — `g1_face_tick`, `g2_spawn`. **Done, seen in melonDS** in a staged scene, not in play.
+- [x] Cockroaches: the splash by weapon (`roach_hit_fx`). Small spiders fall over an edge and sink in water (`spiderling_floor`, `SPL_SINK`). **Done, not seen in the game yet**; the spiders run in the host test.
+- [x] 204's animated object: **nothing to do**, no script on the disc ever starts it.
 - [x] 20E: only Leon was reflected, no enemies. — `draw_mirrored`, enemy.c, `game_mirror_begin`, main.c. **Done, not seen in the game yet.**
 - [x] The splash of a crate and water that carries crates: **nothing to do** - the PS1 only computes the places and shows no splash (`0x80034530`), and no room of disc 1 has the carrying AOT (engine-notes.md 4).
 - [x] Which side of a one-sided door is which: `0xFE` unlocks it, `0xFF` is the side it stays locked on, as it was (`0x8004dcbc`). New with it: the PS1's texts per key, the three lock sounds, keys that are counted down and may be discarded. — `use_door`, `key_step`, main.c. **Done, not seen in the game yet.**
@@ -97,7 +105,7 @@ Enemies:
 - [x] Moth, larvae: hit and death effects, dust, burning and beating wings, blood pools, the spit. — `moth_*`, `larva_*`. **Done, not seen in the game yet** (enemy-others.md 8).
 - [x] G adult: smoke, reactions by weapon, the arm that comes off, melting with the sac and embryos; G embryo: laying, on Leon with his own moves, melting. — `ga_*`, `embryo_*`. **Done, not seen in the game yet** (enemy-others.md 16).
 - [x] G adult, embryo: tints of single parts (they turn green as they melt; Leon's trunk and head go dark when the embryo goes down his throat). — `melt_colour`, `leon_blood`. **S** **Done, not seen in the game yet.**
-- [x] 303 (scenario A): the G adult lies as a sac and grows into itself (`0x80101c10`). — `ga_spawn`, `ga_grow_tick`, `ga_shape`, `em28_shapes.bin`. **Done, not seen in the game yet** (enemy-others.md 16). Left: its eye does not move.
+- [x] 303 (scenario A): the G adult lies as a sac and grows into itself (`0x80101c10`). — `ga_spawn`, `ga_grow_tick`, `ga_shape`, `em28_shapes.bin`. **Done, not seen in the game yet** (enemy-others.md 16). Its eye moves now, seen in melonDS (`ga_eye`).
 - [x] Spider: legs and abdomen burst, the acid makes half a leg drop (`0x80110930`, `0x80112b48`); a trodden small one leaves a green stain. — `spider_burst_part`, `spider_drop_part`, `spiderling_stain`. **Done, not seen in the game yet** (enemy-others.md 5).
 - [x] A zombie torn in two: its legs walk on, fall and lie, with their own shadow (`0x8010b668`). — `legs_tick`. **Done, not seen in the game yet** (damage.md).
 - [x] What a script set before it restarts a zombie stays or goes as on the PS1 (routine 0 in 202, state 13 in 100, 102, 104, 105, 114, 11D: shadow, clothes, parts). — `zombie_start`, `zombie_renew`. **Done, not seen in the game yet** (enemy-zombie.md, state 13).
@@ -214,7 +222,11 @@ Leon B:
 - [x] `use_door` and `load_game` ran the room's init script before `place_player`, so scripts saw Leon's old position, and on loading camera -1. **Done, not seen in the game yet:** first the place, then the scripts, then the picture (`enter_room`, `first_camera`; PS1 `0x80046a80`–`0x80046adc`).
 - [x] The first pass of a room's scripts ran after the door and the fade in, so enemies, objects and cameras popped in. **Done, not seen in the game yet:** all threads run once before the first picture, a door changes the room at the end of the tick, `cut_old` lets go of the camera (engine-notes.md, "Order of a frame and of a room change"). See: 101, 200, 204, 21B, 501, 703 show the right camera at once; nobody appears after the fade but in 103; the cameras change again after the scenes of 10C, 204, 300, 617; the doors into 405 and 30B have their picture.
 - [x] What a game broken off left behind: a question about a key, an item half picked up or a door still open after RESET or his death (`play_reset`, main.c); a loaded game has 255 as the room before (`0x80194114`); the tall pictures' upper half (200) loads with the map's buffers gone too (`pan_load`). **Done, not seen in the game yet.**
-- [ ] The host tests have no previous room, no floor and no player type, so they cannot see the faults of group A; add them with the fix. — tests/script_host.c, enemy_host.c, cutscene_host.c. **S**
+- [x] The host tests knew no previous room and no player type. `script_host.c` takes `FROM=0x203`, `PLAYER=14`, `SCENARIO=1` like `cutscene_host.c`: every room from every door that leads there, Leon and Ada, both scenarios, 1068 entries without an unknown opcode or a hang. **Done.**
+- [x] Every room with a way in loaded and run in melonDS by a ROM that goes through them alone (all but 11C, 11D, 40C, 509 and 600, 30 December 2026): no hang, no file that did not load, at least 552 KB of memory left; 500 takes 204 ms for its first pictures. **Done.**
+- [x] Doors no walk reached (`tools/reachability.py` names 49 of 265): walked again with the engine's own collision code, with climbing, jumping down, ladders and lifts; what is left is meant to be shut or opened by a script. **Done, by calculation.**
+- [x] Jumping down from a ledge: Leon came down 1000 too short, always one floor, and never onto an object. In 603 he could not get from the gangway to the ground, where the lift's scene waits for him. **Done** (`fall_tick`, `fall_ground`, main.c; engine-notes.md 10), walked in melonDS: gangway, two steps, crate, ground.
+- [x] `sca_id_set` wiped the shape of a box (112's ledges became walls). **Done, by the PS1's code** (`game_set_box_flag`). See: 112, the shelves can be climbed and jumped down from on both sides.
 - [x] tests/door_host.c does not link any more. **Done** (all 37 door files run).
 - [x] A warning for skipped opcodes, unmodelled members and silent banks in a debug build: `make clean && make WARN=1`, once each on the emulator's debug output; `-DSCRIPT_WARN` in the host tests (`script_warn`, script.c). **Done**, seen on the host only; no opcode of the rooms' first functions is skipped by mistake.
 - [x] Converted files older than their converters: `leon.bin` and the 19 `leon_wNN.bin` in `nitrofiles/` were from before the vertex normals, so neither the room lights nor any colour of the material (death, blood on his parts, poison) reached Leon. Converted again; the enemies' files and the room animations were up to date. The masks of room 100 were still of the old form (`RMK1`): the engine left them all out, nothing in the picture hid Leon there. After a change in `tools/` convert everything that uses it. **Done, not seen in the game yet.** See: Leon is lit like the zombies beside him, e.g. in 100, 103, 200. 100: he goes behind the wreck and the other things in front.
@@ -225,5 +237,5 @@ Leon B:
 
 ## E. Git
 
-- [ ] Into `develop`, in this order: PR #41 (lockers, puzzles, upper screen), the item window, the stairs.
-- [ ] Release afterwards: `develop` into `main`, as described in HANDOFF.md.
+- [x] Into `develop`: PR #41 (lockers, puzzles, upper screen), the item window, the stairs; released as PR #44. **Done**
+- [ ] `feature/checklist` (sound volumes, map hints, jumping down) into `develop`, once tested.

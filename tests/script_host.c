@@ -44,6 +44,7 @@ void game_music_scale(int p) { (void)p; }
 void game_espr_task(int k, int i) { (void)k; (void)i; }
 void game_mirror_set(const uint8_t *ins) { (void)ins; }
 void game_partner_hp(int hp) { (void)hp; }
+void game_map_hint(int n) { (void)n; }
 int game_keys(int pressed) { (void)pressed; return 0; }
 void game_fade_set(int n, int k, int s) { (void)n; (void)k; (void)s; }
 void game_fade_adjust(int n, int l) { (void)n; (void)l; }
@@ -110,6 +111,10 @@ int main(int argc, char **argv)
         messages = cut_changes = pos_sets = 0;
         if (getenv("SYS19")) // the PS1's boot-time system flag (main.c, system_flags)
             flag_set(0, 0x19, 1);
+        script_set_var(VAR_ROOM_OLD, getenv("FROM") ? (int)strtol(getenv("FROM"), NULL, 0) : 0); // where he came from: 0x0203 = room 203
+        script_set_var(VAR_PLAYER_TYPE, getenv("PLAYER") ? atoi(getenv("PLAYER")) : 0);        // 14 Ada
+        if (getenv("SCENARIO"))
+            flag_set(1, 1, atoi(getenv("SCENARIO")));
         script_room_enter(&room);
         int unknown_after_init = script_unknown_ops;
         int aot_count = 0, doors = 0;

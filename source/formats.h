@@ -191,7 +191,7 @@ typedef struct {
 //   else 16-bit; offset and size in bytes). Each entry covers a
 //   key range of the PS1 VAB; the door program keys on note 60 (open) and
 //   61 (close).
-#define SOUND_MAGIC 0x31534252 // "RBS1"
+#define SOUND_MAGIC 0x32534252 // "RBS2"
 
 typedef struct {
     uint32_t magic;
@@ -204,7 +204,10 @@ typedef struct {
     uint16_t rate;          // Hz
     uint32_t offset;        // from the start of the file, 4-byte aligned
     uint32_t size;          // bytes of 16-bit PCM
-} SoundEntry;               // 12 bytes
+    uint8_t volume;         // 0-127: the tone's own, for a sound at a place
+    uint8_t volume_flat;    // for one heard the same everywhere (the PS1 counts it twice)
+    uint8_t unused[2];
+} SoundEntry;               // 16 bytes
 
 // ---------------------------------------------------------------------------
 // Model: model/<name>.bin
