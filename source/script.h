@@ -227,6 +227,8 @@ void inventory_reset(void);
 
 // Another player with things of their own (FUN_8006448c, at the door to the parts played as Ada):
 // Leon's are put aside, and come back at the door to his next part. Kept in the save games.
+// The types: 0-10 even Leon (with the side pack, the bandage, other clothes), 1-9 odd Claire
+#define PLAYER_CLAIRE 0x01
 #define PLAYER_HUNK 0x0C
 #define PLAYER_TOFU 0x0D
 #define PLAYER_ADA 0x0E
@@ -245,6 +247,7 @@ extern PlayerStash player_stash;
 // Leon gets his back. from: who is played; returns who is now.
 int script_player_change(int from, int16_t *hp, uint8_t *poison);
 int game_player_type(void);         // main.c: who is played now
+int game_claire(void);              // ... Claire, in whatever clothes
 
 // What a save game keeps of the scripts: every flag array and variable.
 #define SCRIPT_STATE_SIZE (NUM_FLAG_ARRAYS * 32 + NUM_VARS * 2)

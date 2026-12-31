@@ -22,6 +22,16 @@ void roomfx_spawn(int id, int type, int32_t x, int32_t y, int32_t z, int size, i
 void roomfx_spawn_state(int state, int id, int type, int32_t x, int32_t y, int32_t z, int size, int dir_re2);
 // the same at a place in an owner's frame (kinds: sce_espr_on, 0x80 | part = that part of Leon)
 void roomfx_spawn_owned(int id, int type, int kind, int index, const int32_t local[3], int size, int dir_re2);
+// ... a flat quad with its own angles in that frame (FUN_8001bc10)
+void roomfx_spawn_turned(int id, int type, int kind, int index, const int32_t local[3], int size, int dir_re2,
+                         const int16_t turn[3]);
+// a grenade (core effect 2 sub 4) out of the hand: weapon 9 explosive, 0x0A flame, 0x0B acid; its speed and
+// how it falls in the hand's frame
+void roomfx_grenade(int weapon, int kind, int index, const int32_t local[3], int size, int dir_re2,
+                    const int16_t speed[3], int falls);
+// main.c: whom it meets in flight (burst 0), as it bursts right there (1) or at a wall or the floor (2);
+// 3: one of a flame grenade's fires on the floor
+int game_grenade_hits(int32_t x, int32_t y, int32_t z, int dir_re2, int weapon, int burst);
 void roomfx_on2(const uint8_t *ins, int is_3d);   // sce_espr_on2 / sce_espr3d_on2: byte 1 = its number
 void roomfx_kill2(int handle);                    // sce_espr_kill2
 // an instance the engine moves itself (the rocket): spawned with a number, placed by it

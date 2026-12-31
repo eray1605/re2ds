@@ -1,6 +1,6 @@
 # re2ds – checklist of what is still missing
 
-As of 2026-12-31, branch `feature/checklist-3`. Every room of Leon's disc 1 loads,
+As of 2026-12-31, branch `feature/title-sounds`. Every room of Leon's disc 1 loads,
 its scripts run without an unknown opcode or a hang in `tests/script_host.c`, and every enemy type the
 rooms spawn has a handler; nobody has played Leon A through since the enemies were rewritten.
 What is left is mostly details (B) and testing (C); a tick with "not seen in the game yet" means
@@ -43,7 +43,7 @@ In the order of the game:
 - [x] 214: **the side pack gives ten slots** instead of 8 once flag 8:`0x3f` is set (`0x80063fc4` → `0x800cc2a8`): menu, item box, save game. — `inventory_slots`. **Done** (engine-notes.md 2, "Slots"; not yet seen in the game).
 - [x] Everywhere: **large weapons take two slots**: Spark Shot, sub machine gun, flamethrower, rocket launcher, gatling and machine gun (`0x0e`–`0x13`), always the first ones; they need two free ones ("You need two item spaces to obtain this item."). — `inventory_add`, `inventory_half`, `inventory_exchange`, menu.c. **Done** (engine-notes.md 2, "Slots"; not yet seen in the game).
 - [x] Everywhere: a stack has a most (`0x800a1dec`), what does not fit takes another slot; small keys stack too; weapon parts give a full magazine. — `item_max`, `stack_for`, `combine`. **Done** (as above).
-- [ ] Grenade launcher: exchanging the kind of round loaded (combine operations 7 / 8) and the chemicals (9 / 10, `0x80066824`). Only Claire's. Source: PS1 code. **S**
+- [x] Grenade launcher: exchanging the kind of round loaded (combine operations 7 / 8) and the chemicals (9 / 10, `0x80066824`). Only Claire's. — `combine`. **Done** (host test `combine_host.c`).
 - [x] Everywhere: the slots close up after an item is gone (`0x80064bf0`). — `inventory_close_gaps`. **Done** (as above).
 - [x] 304, 306, 30A, 400, 402, 405, 407–40A, 410: **the moving water surface**. It was there, but as a solid grey plate that stood still and hid the painted floor; now it darkens what is under it and its waves move. With it every other see-through or animated room object: the glass of 10B, 10C and 206, 11C, 20E, the puddles of 302, 40B, 507, 60A, 60D, 612, 703. — `upload_object_texture`, `draw_water` (main.c). **Done** (engine-notes.md 4, "See-through and animated objects"; not yet seen in the game).
 - [x] 304: sixteen effects on Leon's body parts are misplaced. — roomfx.c. Source: scan. **S** with the owner item **Done, not seen in the game yet:** with the owner item.
@@ -60,6 +60,21 @@ In the order of the game:
 - [x] After the ending: the special weapons (rocket launcher, SMG, gatling gun, endless) with the reward screen, and the clear data for Leon's other scenario (the PS1's is Claire's, disc 2); LEON B stays a choice at NEW GAME. — ending.c, `clear_data`, `gatling_tick` (main.c). **Done, not seen in the game yet** (engine-notes.md 8, "The ending").
 - [x] The extra modes after the ending: The 4th Survivor and The To-fu Survivor, earned as on the PS1 and loaded as clear data; the count of rounds (save version 10). — `run_ending`, `clear_data`, `new_game_state` (main.c), ending.c. **Done, not seen in the game yet** (engine-notes.md 8, "The extra modes"). For tests `make DEBUG_HEAP=1` offers both at NEW GAME.
 - [x] The options menu (control type, stereo / mono, volumes, monitor picture, reset): SELECT in play, OPTION on the title. — options.c, `settings_*` (save.c). **Done, not seen in the game yet** (engine-notes.md 8, "The title's menu and the options"). The PS1 has no screen position.
+
+Asked for on 31 December 2026:
+
+- [x] Things lying around are hard to see: brighter, and a star every three seconds. **Done,** seen in melonDS (engine-notes.md 4).
+- [x] The documents had no visible way in: "Files (L)" in the head of the status screen, for the pen too; B goes back to the list. **Done,** seen in melonDS.
+- [x] YES / NO made no sound when pressed. **Done,** not heard yet.
+
+Claire (disc 2; engine-notes.md 13):
+
+- [x] Her disc converted, chosen at NEW GAME, own model, things, voices, portraits, saves. **Done;** 100-105 seen in melonDS (a ROM that plays itself).
+- [x] Her weapons: bow gun (lies in 101), grenade launcher with its three rounds, Colt S.A.A., Spark Shot. — `weapons[]`, `launcher_tick`, `bolts_*`, `spark_*` (main.c), `fx_burst` (roomfx.c). **Done;** each fired and reloaded in melonDS (a ROM that plays itself); sounds not heard yet.
+- [ ] Acid rounds: a zombie that survives them sways, loses health slowly and an arm (`0x80105d48`, `0x80106250`). **S**
+- [ ] Sherry: type `0x45` as the partner, types `0x42` and `0x4b`, the part played as her, door message 8. **L**
+- [ ] The movies that share pictures with Leon's (OPN2ND, OPN2NDR, R408, R704): a format that keeps a shared picture once; his are shown. **M**
+- [ ] What A hands to the other's B: the PS1's flags kept by the clear data are there, the scripts' use of them is not checked. **M**
 
 ## B. Smaller deviations from the PS1
 
@@ -232,6 +247,9 @@ Leon B:
 - [x] Doors no walk reached (`tools/reachability.py` names 49 of 265): walked again with the engine's own collision code, with climbing, jumping down, ladders and lifts; what is left is meant to be shut or opened by a script. **Done, by calculation.**
 - [x] Jumping down from a ledge: Leon came down 1000 too short, always one floor, and never onto an object. In 603 he could not get from the gangway to the ground, where the lift's scene waits for him. **Done** (`fall_tick`, `fall_ground`, main.c; engine-notes.md 10), walked in melonDS: gangway, two steps, crate, ground.
 - [x] `sca_id_set` wiped the shape of a box (112's ledges became walls). **Done, by the PS1's code** (`game_set_box_flag`). See: 112, the shelves can be climbed and jumped down from on both sides.
+- [x] The title and its menus were silent, select and back were swapped. **Done** (bank `CORE11`, announcer, flash and fade), every key's sound checked in melonDS. The sounds must be converted again (`tools/build_assets.sh`).
+- [x] 112: with A at the edge of the gallery Leon jumped down before the floor broke, without sound, dust and planks. **Done** (`box_in_front` asks for flag `0x8000`; also for 306 and 509), before and after seen in melonDS.
+- [x] 112: the fourth shelf was invisible, and objects of ten more rooms could be: no texture memory left. **Done** (`plan_object_textures`), every object placed on entering the eleven rooms has its texture in melonDS.
 - [x] tests/door_host.c does not link any more. **Done** (all 37 door files run).
 - [x] A warning for skipped opcodes, unmodelled members and silent banks in a debug build: `make clean && make WARN=1`, once each on the emulator's debug output; `-DSCRIPT_WARN` in the host tests (`script_warn`, script.c). **Done**, seen on the host only; no opcode of the rooms' first functions is skipped by mistake.
 - [x] Converted files older than their converters: `leon.bin` and the 19 `leon_wNN.bin` in `nitrofiles/` were from before the vertex normals, so neither the room lights nor any colour of the material (death, blood on his parts, poison) reached Leon. Converted again; the enemies' files and the room animations were up to date. The masks of room 100 were still of the old form (`RMK1`): the engine left them all out, nothing in the picture hid Leon there. After a change in `tools/` convert everything that uses it. **Done, not seen in the game yet.** See: Leon is lit like the zombies beside him, e.g. in 100, 103, 200. 100: he goes behind the wreck and the other things in front.

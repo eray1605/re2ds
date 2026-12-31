@@ -80,6 +80,7 @@ void game_lower_menu(int o) { (void)o; }
 int game_player_max_hp(void) { return 200; }
 void game_item_use(int i) { (void)i; }
 int game_player_type(void) { return 0; }
+int game_claire(void) { return 0; }
 
 void screen_init(void)
 {
@@ -127,4 +128,12 @@ void screen_shot(const char *background, const char *name)
                 fputc(c ? (v >> 5 * i & 31) * 255 / 31 : p[i], f);
         }
     fclose(f);
+}
+
+// for tests/combine_host.c
+int menu_test_combine(int a, int b)
+{
+    int did = combine(a, b);
+    inventory_close_gaps();
+    return did;
 }

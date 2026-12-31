@@ -25831,9 +25831,8 @@ static int enemy_struck(int best, int box, int zone, int weapon, int32_t x, int3
 // box counts over the ones before it, also when what it meets there cannot be hit. Returns the
 // enemy hit or -1. The weapon's row says what it does (weapon_hit; damage[3] and range are only
 // for one without).
-int enemy_hit(int32_t x, int32_t y, int32_t z, int16_t dir, int range, int weapon, const uint16_t damage[3], int aim)
+static int shot_meets(int32_t x, int32_t y, int32_t z, int16_t dir, int weapon, int aim, int *hit_box, int *hit_zone)
 {
-    (void)range, (void)damage;
     int best = -1, best_box = 0, best_zone = 0, kind = weapon >= 1 && weapon <= HIT_WEAPONS ? shot_kind[weapon] : -1;
     int64_t best_d = 0;
     if (kind < 0)
@@ -25882,12 +25881,80 @@ int enemy_hit(int32_t x, int32_t y, int32_t z, int16_t dir, int range, int weapo
         best_box = box;
         best_zone = zone;
     }
-    return best < 0 ? -1 : enemy_struck(best, best_box, best_zone, weapon, x, z, dir, aim);
+    *hit_box = best_box;
+    *hit_zone = best_zone;
+    return best;
+}
+
+int enemy_hit(int32_t x, int32_t y, int32_t z, int16_t dir, int range, int weapon, const uint16_t damage[3], int aim)
+{
+    (void)range, (void)damage;
+    int box, zone, best = shot_meets(x, y, z, dir, weapon, aim, &box, &zone);
+    return best < 0 ? -1 : enemy_struck(best, box, zone, weapon, x, z, dir, aim);
+}
+
+// Whom a shot would hit, without doing it (FUN_8003dd8c with 0x8000: the spark shot)
+int enemy_in_shot(int32_t x, int32_t y, int32_t z, int16_t dir, int weapon, int aim)
+{
+    int box, zone;
+    return shot_meets(x, y, z, dir, weapon, aim, &box, &zone);
+}
+
+// The middle of an enemy's first cylinder (obj+0x84..0x8c); 0: it is not there
+int enemy_middle(int slot, int32_t out[3])
+{
+    if (slot < 0 || slot >= MAX_ENEMIES || !present(&enemies[slot]))
+        return 0;
+    HitBody h = hit_body(&enemies[slot], leon_now.y, &out[0], &out[2]);
+    out[1] = enemies[slot].y + h.up;
+    return 1;
+}
+
+// Whom a bolt turns to (FUN_80042ae8): the nearest one within reach and 800 / 4096 of its way, -1 none
+int enemy_bolt_target(const int32_t at[3], int16_t dir, int reach)
+{
+    int best = -1;
+    int64_t best_d = (int64_t)reach * reach;
+    for (int i = 0; i < MAX_ENEMIES; i++) {
+        const Enemy *e = &enemies[i];
+        if (!alive(e))
+            continue;
+        int64_t dx = e->x - at[0], dz = e->z - at[2], d = dx * dx + dz * dz;
+        int off = (int)(atan2f((float)-dz, (float)dx) * (32768.0f / 6.2831853f)) - dir;
+        off = ((off + 16384) & 32767) - 16384;
+        if (d < best_d && off > -800 * 8 && off < 800 * 8) {
+            best = i;
+            best_d = d;
+        }
+    }
+    return best;
+}
+
+// The part of an enemy nearest to a point; -1: it is not there
+int enemy_near_part(int slot, const int32_t at[3])
+{
+    static const int32_t none[3];
+    int best = -1;
+    int64_t best_d = 0;
+    if (slot < 0 || slot >= MAX_ENEMIES || !present(&enemies[slot]))
+        return -1;
+    int bones = types[enemies[slot].type].model.header->num_bones;
+    for (int b = 0; b < bones && b < POSE_BONES; b++) {
+        int32_t p[3];
+        if (!enemy_part_point(slot, b, none, p))
+            continue;
+        int64_t dx = p[0] - at[0], dy = p[1] - at[1], dz = p[2] - at[2], d = dx * dx + dy * dy + dz * dz;
+        if (best < 0 || d < best_d) {
+            best = b;
+            best_d = d;
+        }
+    }
+    return best;
 }
 
 // What hits by a box of its own (FUN_800439f0): the knife, the flames, the rocket. box: from,
 // length, half width along dir at the point at. The first enemy whose cylinder it meets, HIT_ALL:
-// every one, by the damage from near; HIT_HEIGHT: its legs when it meets it low, HIT_LEVEL: its
+// every one, by the damage from near (HIT_MIDDLE, HIT_FAR: from there); HIT_HEIGHT: its legs when it meets it low, HIT_LEVEL: its
 // legs when it stands on Leon's floor. Returns the (last) one hit or -1.
 int enemy_hit_box(const int32_t at[3], int16_t dir, const int16_t box[3], int weapon, int flags, int aim)
 {
@@ -25914,7 +25981,7 @@ int enemy_hit_box(const int32_t at[3], int16_t dir, const int16_t box[3], int we
         }
         if ((flags & HIT_LEVEL) && abs(e->y - leon_now.y) < 1800)
             zone = 0;
-        hit = enemy_struck(i, 0, zone, weapon, at[0], at[2], dir, aim);
+        hit = enemy_struck(i, flags & HIT_FAR ? 2 : flags & HIT_MIDDLE ? 1 : 0, zone, weapon, at[0], at[2], dir, aim);
         if (!(flags & HIT_ALL))
             break;
     }

@@ -158,33 +158,64 @@ int effect_count(void)
     return n;
 }
 
+// Where the camera looks (f), its right and its up (up = -Y in the room), each of length 1
+static void axes(const int32_t cam_from[3], const int32_t cam_to[3], float f[3], float r[3], float u[3])
+{
+    for (int k = 0; k < 3; k++)
+        f[k] = (float)(cam_to[k] - cam_from[k]);
+    float len = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+    for (int k = 0; k < 3; k++)
+        f[k] /= len;
+    len = sqrtf(f[0] * f[0] + f[2] * f[2]);
+    r[0] = f[2] / len;
+    r[1] = 0.0f;
+    r[2] = -f[0] / len;
+    u[0] = -r[2] * f[1];
+    u[1] = r[2] * f[0] - r[0] * f[2];
+    u[2] = r[0] * f[1];
+    if (u[1] > 0)
+        for (int k = 0; k < 3; k++)
+            u[k] = -u[k];
+}
+
+void effect_glint(const int32_t cam_from[3], const int32_t cam_to[3], const int32_t at[3], int size)
+{
+    float f[3], r[3], u[3], far = 0;
+    axes(cam_from, cam_to, f, r, u);
+    for (int k = 0; k < 3; k++)
+        far += (float)(at[k] - cam_from[k]) * f[k];
+    if (far < 200)
+        return;
+    float arm = far * size / 210, thin = arm / 7; // about one of 256 pixels for each step of size
+    glBindTexture(0, 0);
+    glPolyFmt(POLY_ALPHA(28) | POLY_CULL_NONE | POLY_ID(61));
+    glPushMatrix();
+    glTranslatef32(at[0] - (int32_t)(f[0] * far / 16), at[1] - (int32_t)(f[1] * far / 16), at[2] - (int32_t)(f[2] * far / 16));
+    glColor3b(255, 255, 220);
+    glBegin(GL_QUADS);
+    for (int beam = 0; beam < 2; beam++) { // one across, one upright
+        float w = beam ? thin : arm, h = beam ? arm : thin;
+        int16_t rx = (int16_t)(r[0] * w), rz = (int16_t)(r[2] * w);
+        int16_t ux = (int16_t)(u[0] * h), uy = (int16_t)(u[1] * h), uz = (int16_t)(u[2] * h);
+        glVertex3v16(ux, uy, uz);
+        glVertex3v16(rx, 0, rz);
+        glVertex3v16(-ux, -uy, -uz);
+        glVertex3v16(-rx, 0, -rz);
+    }
+    glEnd();
+    glPopMatrix(1);
+    glColor3b(255, 255, 255);
+}
+
 void effect_draw(const int32_t cam_from[3], const int32_t cam_to[3])
 {
     if (!data || !effect_count())
         return;
-    // camera right and up (up = -Y in the room) for the billboards
-    float f[3], r[3], u[3], len;
-    for (int k = 0; k < 3; k++)
-        f[k] = (float)(cam_to[k] - cam_from[k]);
-    len = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+    float f[3], r[3], u[3];
+    axes(cam_from, cam_to, f, r, u);
     int32_t nearer[3];
     for (int k = 0; k < 3; k++)
-        nearer[k] = (int32_t)(-f[k] / len * TOWARD_CAMERA);
-    r[0] = f[2];
-    r[1] = 0.0f;
-    r[2] = -f[0];
-    len = sqrtf(r[0] * r[0] + r[2] * r[2]);
-    r[0] /= len;
-    r[2] /= len;
-    u[0] = r[1] * f[2] - r[2] * f[1];
-    u[1] = r[2] * f[0] - r[0] * f[2];
-    u[2] = r[0] * f[1] - r[1] * f[0];
-    len = sqrtf(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
-    for (int k = 0; k < 3; k++)
-        u[k] /= len;
-    if (u[1] > 0)
-        for (int k = 0; k < 3; k++)
-            u[k] = -u[k];
+        nearer[k] = (int32_t)(-f[k] * TOWARD_CAMERA);
 
     glBindTexture(0, tex);
     glPolyFmt(POLY_ALPHA(26) | POLY_CULL_NONE | POLY_ID(62));

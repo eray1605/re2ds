@@ -75,7 +75,7 @@ int movie_play(const char *name)
 {
     char path[48];
     snprintf(path, sizeof(path), "nitro:/movie/%s.bin", name);
-    FILE *fv = fopen(path, "rb"), *fa = fopen(path, "rb");
+    FILE *fv = asset_open(path), *fa = asset_open(path);
     MovieHeader h;
     if (!fv || !fa || fread(&h, sizeof(h), 1, fv) != 1 ||
         (h.magic != MOVIE_MAGIC && h.magic != MOVIE_MAGIC8 && h.magic != MOVIE_MAGIC3) || h.width != 256 ||

@@ -88,7 +88,14 @@ int enemy_hit(int32_t x, int32_t y, int32_t z, int16_t dir, int range, int weapo
 #define HIT_ALL 1               // every one it meets, else the first
 #define HIT_HEIGHT 2            // the legs when it meets it low
 #define HIT_LEVEL 4             // the legs when it is on Leon's floor
+#define HIT_MIDDLE 8            // the damage from the middle distance (the flags' upper four bits)
+#define HIT_FAR 16              // ... from far
 int enemy_hit_box(const int32_t at[3], int16_t dir, const int16_t box[3], int weapon, int flags, int aim);
+// Claire's weapons: whom a shot would hit, the middle of an enemy, whom a bolt turns to and where it sticks
+int enemy_in_shot(int32_t x, int32_t y, int32_t z, int16_t dir, int weapon, int aim);
+int enemy_middle(int slot, int32_t out[3]);
+int enemy_bolt_target(const int32_t at[3], int16_t dir, int reach);
+int enemy_near_part(int slot, const int32_t at[3]);
 // room script access (work_set 3): member 7 = flags; 0 if unknown
 int enemy_member_get(int slot, int member, int *value);
 void enemy_member_set(int slot, int member, int value);

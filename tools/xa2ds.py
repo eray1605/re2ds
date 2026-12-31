@@ -54,7 +54,7 @@ def clip_table(stage_bin):
             regs[rt] = imm << 16
         elif op == 0x09:
             regs[rt] = (regs.get(rs, 0) + simm) & 0xFFFFFFFF
-        elif op == 0x2B and imm == 0x6184:
+        elif op == 0x2B and imm in (0x6184, 0x611C):  # the second: disc 2
             table = regs.get(rt)
     if table is None:
         return []

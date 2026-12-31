@@ -293,23 +293,24 @@ static void move(int to)
     }
 }
 
-// keys: the direction buttons (repeating), A, B, SELECT. Returns the page to show.
+// keys: the direction buttons (repeating), A, B, SELECT. Returns the page to show. Sounds: 4 moves,
+// 6 opens or says yes, 5 every way back (also A on BUTTON CONFIG. and MONITOR).
 static int input(uint32_t keys, int *reset)
 {
     int *sel = &op.sel[op.page], left = (keys & KEY_LEFT) != 0, right = (keys & KEY_RIGHT) != 0;
     int side = right - left;
     if (keys & KEY_SELECT) { // FUN_801bfb0c
-        game_menu_sound(6);
+        game_menu_sound(5);
         return PAGE_LEAVE;
     }
     if (keys & KEY_B) {
-        game_menu_sound(6);
+        game_menu_sound(5);
         return op.page == PAGE_MAIN ? PAGE_LEAVE : PAGE_MAIN;
     }
     switch (op.page) {
     case PAGE_MAIN:
         if (keys & KEY_A) {
-            game_menu_sound(*sel == ROW_EXIT ? 6 : 5);
+            game_menu_sound(*sel == ROW_EXIT ? 5 : 6);
             if (*sel == ROW_EXIT)
                 return PAGE_LEAVE;
             int page = PAGE_BUTTON + *sel;
@@ -337,7 +338,7 @@ static int input(uint32_t keys, int *reset)
         break;
     case PAGE_SOUND:
         if ((keys & KEY_A) && *sel == SOUND_EXIT) {
-            game_menu_sound(6);
+            game_menu_sound(5);
             return PAGE_MAIN;
         }
         if ((keys & KEY_UP) && *sel > 0) {
@@ -360,8 +361,8 @@ static int input(uint32_t keys, int *reset)
         break;
     case PAGE_RESET:
         if (keys & KEY_A) {
-            game_menu_sound(5);
             *reset = *sel == RESET_YES;
+            game_menu_sound(*reset ? 6 : 5);
             return *reset ? PAGE_LEAVE : PAGE_MAIN;
         }
         if (keys & KEY_DOWN)

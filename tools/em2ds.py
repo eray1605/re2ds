@@ -37,7 +37,10 @@ CDEMD2.EMS holds the enemies again for the parts played as Ada (FUN_8001a460, ta
 the zombies, the dog and two more differ in the moves with which they hold the player. With --ada
 only the types whose model is another one are written, as model/emXX_a*.bin.
 
-Usage: python3 -I em2ds.py SLES_009.72 CDEMD0.EMS out_dir [--ada CDEMD2.EMS]
+Claire's enemies (disc 2) are in CDEMD1.EMS, table 0x80093cb0 there: --claire, with the executable of
+tools/exe_disc2.py (which moves it to 0x80093d18).
+
+Usage: python3 -I em2ds.py SLES_009.72 CDEMD0.EMS out_dir [--ada CDEMD2.EMS | --claire]
 """
 import os
 import struct
@@ -49,6 +52,8 @@ import pld2json  # noqa: E402
 
 TABLE = 0x8009328C
 TABLE_ADA = 0x800947A4
+TABLE_CLAIRE = 0x80093D18
+POINTERS_OFF = 0            # exe_disc2.py moves the tables, not the pointers in them
 EXE_BASE = 0x80010000 - 0x800   # PS-X EXE: RAM 0x80010000 at file offset 0x800
 SECTOR = 2048
 FIRST_TYPE, LAST_TYPE = 0x10, 0x5F
@@ -94,8 +99,8 @@ OVERLAY_BASE = 0x80100000
 TEXTURE_PAGES = {0x36: [(0, 2, 0), (2, 1, 1), (3, 1, 2)]}
 
 
-def model_table(exe, table=TABLE):
-    out = {}
+def model_table(exe, table=None):
+    out, table = {}, table or TABLE
     for t in range(FIRST_TYPE, LAST_TYPE + 1):
         o = table - EXE_BASE + 32 * (t - FIRST_TYPE)
         if o + 32 > len(exe):
@@ -134,7 +139,7 @@ def skin(code, tables, mesh, base=OVERLAY_BASE):
 
 
 def skin_exe(exe, tables, mesh):
-    return skin(exe, [t - EXE_BASE for t in tables], mesh, EXE_BASE)
+    return skin(exe, [t - EXE_BASE for t in tables], mesh, EXE_BASE - POINTERS_OFF)
 
 
 def write_skin(prefix, matrices):
@@ -298,6 +303,9 @@ def convert(ems, tim_off, emd_off, extra_meshes=False, extra_lists=False, extra_
 
 
 def main():
+    global TABLE, POINTERS_OFF
+    if "--claire" in sys.argv:
+        TABLE, POINTERS_OFF = TABLE_CLAIRE, 104
     exe = open(sys.argv[1], "rb").read()
     ems = open(sys.argv[2], "rb").read()
     out_dir = sys.argv[3]

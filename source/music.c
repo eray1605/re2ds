@@ -879,7 +879,7 @@ void music_frame(void)
 }
 
 // bgm_table.bin: u8 stages, u8 first room[stages], u16 rooms, then main, sub
-// per room: scenario A's, B's, the extra modes' (blocks 0, 2 and 4 of INIT_TBL.DAT).
+// per room: Leon A's, Claire A's, Leon B's, Claire B's, the extra modes' (the blocks of INIT_TBL.DAT).
 // The first is the one in use, kept in RAM: sce_bgmtbl_set changes it and saves
 // keep it, as the PS1's copy at 0x800cc2cc is part of its save state.
 static uint8_t *table;
