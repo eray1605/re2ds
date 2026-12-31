@@ -30,7 +30,7 @@ void *asset_load(const char *path, uint32_t *size)
 }
 void asset_free(void *p) { free(p); }
 static int sounds;
-void game_casing_sound(int sound) { (void)sound; sounds++; }
+void game_casing_sound(int sound, int32_t x, int32_t y, int32_t z) { (void)sound; (void)x; (void)y; (void)z; sounds++; }
 int game_blocked(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e) { (void)a; (void)b; (void)c; (void)d; (void)e; return 0; }
 int flag_get(int array, int bit) { (void)array; (void)bit; return 1; }
 int32_t game_effect_water(int32_t x, int32_t z) { (void)x; (void)z; return 0; }

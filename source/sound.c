@@ -105,27 +105,42 @@ void sound_settings(int percent, int one_channel)
 
 int sound_channel(int voice) { return sound_channel_for(voice, 60); }
 
-int sound_play(const void *bank, int note, int volume, int pan)
+static int start(const void *bank, const SoundEntry *e, int rate, int volume, int pan)
 {
-    const SoundEntry *e = find(bank, note);
-    if (!e || e->size < 4 || !e->rate || !se_volume)
+    if (!e || e->size < 4 || !rate || !se_volume)
         return -1;
-    volume = (volume > 127 ? 127 : volume < 0 ? 0 : volume) * se_volume / 100;
+    volume = volume * se_volume / 100;
     if (mono)
         pan = 64;
     int eight = ((const SoundBankHeader *)bank)->reserved == 1;
     unsigned words = (e->size & ~3u) / 4;
-    int frames = (int)((uint64_t)words * 4 / (eight ? 1 : 2) * 60 / e->rate) + 2;
+    int frames = (int)((uint64_t)words * 4 / (eight ? 1 : 2) * 60 / rate) + 2;
     int ch = sound_channel_for(0, frames);
     soundPreparePcm((unsigned)ch | SOUND_START, (unsigned)volume << 4,
-                    (unsigned)(pan > 127 ? 127 : pan < 0 ? 0 : pan), soundTimerFromHz(e->rate), SoundMode_OneShot,
+                    (unsigned)(pan > 127 ? 127 : pan < 0 ? 0 : pan), soundTimerFromHz((unsigned)rate), SoundMode_OneShot,
                     eight ? SoundFmt_Pcm8 : SoundFmt_Pcm16, (const uint8_t *)bank + e->offset, 0, words);
-    u64 end = tickGetCount() + (u64)(words * 4 / (eight ? 1 : 2)) * TICK_FREQ / e->rate + ticksFromHz(60);
+    u64 end = tickGetCount() + (u64)(words * 4 / (eight ? 1 : 2)) * TICK_FREQ / (unsigned)rate + ticksFromHz(60);
     fx_from[ch].bank = bank;
     fx_from[ch].end = end;
     if (ch >= FX_FIRST)
         fx_end[ch] = end;
     return ch;
+}
+
+int sound_play(const void *bank, int note, int volume, int pan)
+{
+    const SoundEntry *e = find(bank, note & 0xFF);
+    if (!e)
+        return -1;
+    volume = volume > 127 ? 127 : volume < 0 ? 0 : volume;
+    int rate = note & SOUND_HIGHER ? e->rate * 1085 / 1024 : e->rate; // 2^(1/12)
+    return start(bank, e, rate, (volume * e->volume + 63) / 127, pan);
+}
+
+int sound_play_flat(const void *bank, int note)
+{
+    const SoundEntry *e = find(bank, note);
+    return e ? start(bank, e, e->rate, e->volume_flat, 64) : -1;
 }
 
 int sound_frames(const void *bank, int note)

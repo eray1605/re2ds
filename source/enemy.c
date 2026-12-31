@@ -170,6 +170,8 @@ void game_scene_rocket(int step, int16_t dir); // ... its rocket: 0 gone, 1 fire
 int game_cut_shown(void);
 void game_slow_motion(int on);     // the game at half its speed (0x800d76ca = 4)
 void game_player_unseen(int on);   // Leon is not drawn, nor his shadow (a scene shows the place from elsewhere)
+int32_t game_ground(int32_t x, int32_t z, int32_t y); // the top of the box under a point, or 0
+void game_object_burst(int n);  // its polygons fly apart (0x80034a34)
 void game_object_hang(int n, int slot, int part); // object n on the enemy's part (slot -1: the room), where it is
 int game_object_point(int n, const int32_t local[3], int32_t out[3]);
 int game_object_member(int n, int member, int *value);
@@ -266,9 +268,12 @@ typedef struct {                // an iris: its texture shifted (0x80106804), in
     int8_t v, u, to_v, to_u;
     int16_t dv, du, av, au;
 } Eye;
+typedef struct { int16_t anim, key; } KeyMark; // the key key_sounds was at (anim -1: none)
 static struct {
     Eye eye[2];
     int8_t eye_part[2], eye_page[2]; // -1: none; the page of the part whose faces are the iris
+    KeyMark mark;               // the G adult's sounds
+    uint8_t face_at, face_hold; // G1's face as he screams (obj+0x225 / 0x224)
     uint32_t hidden;            // parts not drawn (part flag 0x4000)
     uint32_t scaled;            // parts drawn with a scale of their own (0x400)
     uint32_t hung;              // ... and those hanging as far off as the part they are on is scaled (0x800)
@@ -329,6 +334,7 @@ typedef struct {
     int16_t hp;                 // obj+0x156
     int8_t stagger;             // obj+0x223
     uint8_t burning;            // on fire (obj+0x10e | 0x80, +0x21a | 0x800; FUN_80106068)
+    uint8_t ro_late;            // a cockroach: ticks to its late splash (obj+0x228)
     uint8_t ro_place, ro_clung; // a cockroach's place on Leon + 1; it has clung once (obj+0x226, 0x21e & 2)
     int16_t ro_gain;            // ... how its flight speeds up (obj+0x15a); shot: it was in the air
     int16_t cr_home[2], cr_foot[2]; // a crow's hop: its place before (obj+0x224 / 0x226), its foot from its place
@@ -872,6 +878,8 @@ static int sut_outside(const Enemy *e); // the second tyrant before he comes in
 static void gm_spawn(Enemy *e);
 static void gt_spawn(Enemy *e);
 static void roach_reset(void);
+static void roach_splash(Enemy *e, int id, int sub, int size);
+static void sound_at(const Enemy *e, int id);
 static int is_roach(const Enemy *e);
 static void roach_spawn(Enemy *e);
 static int is_actor(const Enemy *e);
@@ -951,6 +959,25 @@ static void bk_reset(void)
 {
     memset(&bk, 0, sizeof(bk));
     bk.eye_part[0] = bk.eye_part[1] = -1;
+    bk.mark.anim = -1;
+}
+
+// The keys of a move with a sound of their own (flag 0x8000000, the number above it, FUN_800159c8):
+// plays those passed since the last call, *m is where that was. The sounds played, a bit each.
+static uint32_t key_sounds(Enemy *e, KeyMark *m, const uint8_t (*list)[3], int count)
+{
+    uint32_t played = 0;
+    int anim = e->anim_set ? -1 : e->anim - types[e->type].set_start[SET_GAIT], from = anim == m->anim ? m->key : -1;
+    for (int k = 0; k < count && anim >= 0; k++) {
+        int key = list[k][1];
+        if (list[k][0] != anim || !(e->key >= from ? key > from && key <= e->key : key > from || key <= e->key))
+            continue;
+        sound_at(e, list[k][2]);
+        played |= 1u << list[k][2];
+    }
+    m->anim = (int16_t)anim;
+    m->key = e->key;
+    return played;
 }
 
 // the spiders' poison in flight (spider_spit, below)
@@ -1119,6 +1146,7 @@ static void load_chest(EnemyType *t, int type)
 }
 
 static void gm_find_eyes(const EnemyType *t);
+static void g1_find_face(const EnemyType *t);
 
 static void load_shapes(EnemyType *t, int type)
 {
@@ -1236,6 +1264,8 @@ static int load_type(int type)
     }
     if (type == TYPE_IRONS || type == TYPE_BEN || type == TYPE_BEN2)
         load_chest(t, type);
+    if (type == 0x30)
+        g1_find_face(t);
     if (type == 0x36 || type == 0x37) { // fewer parts than Leon has
         snprintf(path, sizeof(path), "nitro:/model/em%02x_leon.bin", type);
         if (!model_load(&t->leon, path))
@@ -6681,13 +6711,27 @@ static void spiderling_stain(const Enemy *e)
 #define SPL_DROP 2              // falls out of the big one (0x80100724)
 #define SPL_LEAP 3              // at him (0x8010085c)
 #define SPL_SWIM 4              // (0x801009c0)
+#define SPL_SINK 5              // dead in the water: goes under, turning (0x80100d1c)
 #define SPL_JITTER 120          // its facing shakes by this (obj+0x21e)
+
+// The floor where it is now (obj+0x1c2, FUN_8004c348 every tick): another one only when the box it
+// stood on before is known to end there
+static int32_t spiderling_floor(const Enemy *e, int32_t from_x, int32_t from_z)
+{
+    return game_ground(from_x, from_z, e->y) == e->floor_y ? game_ground(e->x, e->z, e->y) : e->floor_y;
+}
 
 static void spiderling_dies(Enemy *e)
 {
+    if (!e->airborne && spider_water(e)) { // neither blood nor sound
+        e->hp = -1;
+        e->hit_lock = 2;
+        dog_enter(e, SPL_SINK);
+        return;
+    }
     if (!e->airborne)
         sound_at(e, SND_SPIDER_SMALL);
-    if (!e->airborne && !spider_water(e))
+    if (!e->airborne)
         spiderling_stain(e);
     game_enemy_effect(0, 25, e->x, e->y, e->z, 0x1000 / 64, e->dir / 8);
     e->active = 0;
@@ -6750,6 +6794,12 @@ static void spiderling_tick(Enemy *e, int i, const EnemyTarget *p, uint32_t d)
             if (spider_water(e)) { // not into water
                 e->x = x;
                 e->z = z;
+            } else { // over an edge: it falls (0x801006f4)
+                e->floor_y = spiderling_floor(e, x, z);
+                if (e->y < e->floor_y) {
+                    dog_enter(e, SPL_DROP);
+                    break;
+                }
             }
         }
         if (e->cooldown)
@@ -6805,7 +6855,9 @@ static void spiderling_tick(Enemy *e, int i, const EnemyTarget *p, uint32_t d)
             e->dir = (e->dir + 16384) & 32767;
         }
         if (spider_water(e) && e->y > spider_water(e)) {
-            e->hp = -1;
+            e->y = spider_water(e) + 10;
+            e->airborne = 0;
+            game_enemy_effect(26, 0, e->x, e->y, e->z, 0x400 / 64, e->dir / 8);
             spiderling_dies(e);
         } else if (e->y >= e->floor_y) {
             e->y = e->floor_y;
@@ -6813,6 +6865,14 @@ static void spiderling_tick(Enemy *e, int i, const EnemyTarget *p, uint32_t d)
             e->cooldown = (rnd() & 0x1F) + 30;
             dog_enter(e, SPL_CRAWL);
         }
+        break;
+    case SPL_SINK:
+        e->hit_lock = 2;
+        e->y += 30;
+        e->dir = (e->dir + 32 * 8) & 32767;
+        e->tilt = (e->tilt + 64 * 8) & 32767;
+        if (e->y >= e->floor_y || !spider_water(e))
+            e->active = 0;
         break;
     case SPL_SWIM: // on the spot, 450 ticks, then it goes under
         if (e->sub == 0) {
@@ -8973,15 +9033,16 @@ static void moth_glide(Enemy *e, int i, const EnemyTarget *p, uint32_t d)
 }
 
 // the walk at Leon (FUN_801013ec): the zone path, turning by the mode's
-// rate (away when he is dead); 75 a tick, 50 with wings (the PS1 halves it
-// on some keys and wobbles the model; not here)
+// rate (away when he is dead); 75 a tick, 50 with wings, half on the keys without the EDD's
+// flag 0x10000 (0x801014a0): 19-38 of the walk's 40
 static void moth_walk_on(Enemy *e, int i, const EnemyTarget *p)
 {
     int32_t gx = e->has_goal ? e->goal_x : p->x, gz = e->has_goal ? e->goal_z : p->z;
     int t = turn_delta(e, gx, gz, e->mo_turn);
     e->dir = (e->dir + (p->dead ? -t : t)) & 32767;
     anim_step(e, NULL);
-    move_dir(e, i, e->dir, e->mo_wings ? 50 : 75);
+    int half = e->key >= 19 && e->key <= 38;
+    move_dir(e, i, e->dir, (e->mo_wings ? 50 : 75) >> half);
 }
 
 // its wobble about x (obj+0x74) while it turns, walks, turns away and crawls: table
@@ -11369,6 +11430,8 @@ static struct {
     int8_t cut;                 // the camera to go back to, -1 none (obj+0x218 & 0x40)
     int16_t v, acc, to;         // the explosion pushes it (0x144, 0x80111714), turns it (0x80111710)
     int16_t light;              // obj+0x176: its colours, 4096 = as they are
+    KeyMark mark;
+    uint8_t roar;               // ticks since it roared that no hit makes it roar again (obj+0x232)
 } alg;
 
 // FUN_80101b80 / FUN_80101c48: the step t of n of a move by a, eased in (a t^2 / n^2) or
@@ -11524,6 +11587,23 @@ static void alligator_shake_tick(void)
 }
 
 // The camera stays where the scene puts it (1:0x17), black bars (1:0x1b)
+// The sounds of its keys; at a step (sound 2) the picture trembles (0x801003f0)
+static void alligator_keys(Enemy *e)
+{
+    static const uint8_t sounds[][3] = {
+        { 0, 76, 2 }, { 0, 162, 2 }, { 1, 12, 2 }, { 1, 25, 2 }, { 2, 50, 2 }, { 2, 110, 2 }, { 3, 50, 4 }, { 3, 77, 4 },
+        { 5, 2, 1 }, { 5, 80, 3 }, { 6, 6, 4 }, { 6, 30, 2 }, { 6, 34, 2 }, { 7, 4, 4 }, { 7, 25, 2 }, { 7, 36, 2 },
+        { 7, 44, 2 }, { 7, 45, 4 }, { 7, 115, 4 }, { 8, 8, 4 }, { 8, 63, 4 }, { 8, 90, 2 },
+    };
+    if (alg.roar)
+        alg.roar--;
+    uint32_t played = key_sounds(e, &alg.mark, sounds, sizeof(sounds) / sizeof(sounds[0]));
+    if (played & 1u << 2)
+        alg.shake = 18;
+    if (played & 1u << 4)
+        alg.roar = 55;
+}
+
 static void alligator_scene(int on)
 {
     flag_set(1, 0x17, on);
@@ -11585,6 +11665,7 @@ static void alligator_blast(Enemy *e, const EnemyTarget *p)
             if (game_object_point(ALG_CYLINDER, local, q))
                 game_enemy_effect(3, 0x0F, q[0], q[1], q[2], (k == 0 || k == 3 || k == 4 ? 0x2000 : 0x3000) / 64, 0);
         }
+        game_object_burst(ALG_CYLINDER);
         // part 7 flies away from Leon and apart (0x8010419c, 0x80103534)
         int32_t hx, hy, hz;
         bone_point(e, 7, (const int32_t[3]){ 0, 0, 0 }, &hx, &hy, &hz);
@@ -11834,7 +11915,6 @@ static void alligator_tick(Enemy *e, int i, const EnemyTarget *p, uint32_t d)
             if (p->dead)
                 break;
             // 0x80100f2c: both are put in their places before another camera
-            sound_at(e, 1);
             game_player_damage(500);
             game_player_grabbed(1);
             flag_set(1, 0x17, 1);
@@ -11872,7 +11952,8 @@ static void alligator_tick(Enemy *e, int i, const EnemyTarget *p, uint32_t d)
     case ALG_FLINCH:
         if (e->sub == 0) {
             set_anim(e, SET_GAIT, 10, 0);
-            sound_at(e, 0);
+            if (!alg.roar)
+                sound_at(e, 0);
             e->sub = 1;
         }
         if (anim_step(e, NULL))
@@ -12159,6 +12240,9 @@ static void g2_spawn(Enemy *e)
         e->hp = 5000;
         shadows[e - enemies].w = 0; // off (0x8010087c, 0x80100920)
         bk.hidden = ~0u;
+        bk.tinted = 3u << 4; // parts 4 and 5 in the dark (0x80103448, 0x80104e40)
+        memset(bk.tint[4], 64, 3);
+        memset(bk.tint[5], 96, 3);
         set_anim(e, SET_GAIT, 0, 0);
         dog_enter(e, G2_PUPPET);
         return;
@@ -14896,6 +14980,8 @@ static int roach_drops(Enemy *e)
 static void roach_tick(Enemy *e, int i, const EnemyTarget *p, uint32_t d)
 {
     (void)i;
+    if (e->ro_late && --e->ro_late == 0)
+        roach_splash(e, 6, 0, 0xC00);
     if (e->state <= RO_JUMP) {
         if (e->x > -0x1C84)
             e->x = -0x1C84;
@@ -15031,7 +15117,7 @@ static void roach_tick(Enemy *e, int i, const EnemyTarget *p, uint32_t d)
         }
         default: // trodden on (0x801015b0): stays at key 0
             sound_at(e, 2);
-            game_blood(1, e->x, e->y, e->z, e->dir, 10, 0);
+            game_enemy_effect(0, 16, e->x, e->y, e->z, 0xC00 / 64, 0);
             e->hide_bones = 0;
             set_anim(e, SET_GAIT, 4, 0);
             e->state = ST_DEAD;
@@ -15063,9 +15149,38 @@ static void roach_swarm_tick(const EnemyTarget *p)
     }
 }
 
-// any hit kills it (routine 2 is its death too)
-static void roach_shot(Enemy *e)
+// The splash by weapon (0x8010197c, table 0x80100024): nothing for the knife and 0x0c, the
+// flamethrower's kind (0x0e) seven ticks later
+static void roach_splash(Enemy *e, int id, int sub, int size)
 {
+    game_enemy_effect(id, sub, e->x, e->y, e->z, size / 64, (rnd() & 0xFF) << 4);
+}
+
+static void roach_hit_fx(Enemy *e, int weapon)
+{
+    switch (weapon) {
+    case 0x01: case 0x0C:
+        break;
+    case 0x09: case 0x0A: case 0x10: case 0x11: case 0x13:
+        roach_splash(e, 5, 4, 0x1300);
+        break;
+    case 0x0B:
+        roach_splash(e, 4, 9, 0x800);
+        break;
+    case 0x0E:
+        e->ro_late = 7;
+        break;
+    default:
+        roach_splash(e, 0, 16, 0x1000);
+        break;
+    }
+}
+
+// any hit kills it (routine 2 is its death too)
+static void roach_shot(Enemy *e, int weapon)
+{
+    if (e->state < ST_DYING)
+        roach_hit_fx(e, weapon);
     e->ro_gain = e->state == RO_JUMP || e->state == RO_FALL;
     roach_leaves(e);
     dog_enter(e, ST_DYING);
@@ -16918,9 +17033,26 @@ static void ga_whole(uint32_t parts) // their flags 0xc00 go
     bk.hung &= ~parts;
 }
 
+// The eye on its body, the whole third page of part 1 (0x80105ed4): it looks somewhere else at every
+// key with a sound (0x801001e0)
+static void ga_eye(Enemy *e)
+{
+    static const uint8_t sounds[][3] = {
+        { 1, 51, 0 }, { 1, 81, 0 }, { 1, 93, 0 }, { 2, 0, 7 }, { 2, 35, 3 }, { 2, 55, 3 }, { 3, 21, 0 }, { 3, 65, 3 },
+        { 4, 20, 2 }, { 4, 81, 0 }, { 4, 104, 0 }, { 6, 0, 1 }, { 7, 12, 11 }, { 7, 41, 0 }, { 7, 57, 3 }, { 7, 87, 0 },
+        { 8, 4, 2 }, { 8, 34, 3 }, { 9, 7, 8 }, { 9, 15, 0 }, { 9, 21, 8 }, { 9, 29, 8 }, { 10, 7, 0 }, { 10, 57, 2 },
+        { 10, 100, 0 }, { 11, 0, 5 },
+    };
+    if (key_sounds(e, &bk.mark, sounds, sizeof(sounds) / sizeof(sounds[0])))
+        bk_look(3 - rnd() % 6, 15 - rnd() % 30);
+    eye_step(&bk.eye[0], -3, 3, -15, 15);
+}
+
 static void ga_spawn(Enemy *e)
 {
     bk_reset();
+    bk.eye_part[0] = 1;
+    bk.eye_page[0] = 2;
     e->floor_y = (e->y - 900) / 1800 * 1800; // the scene has it hang above the floor for the picture
     if ((e->flags & 0xFFF) == 1) {
         bk.step = GAG_BREATH;
@@ -17244,7 +17376,6 @@ static void g_adult_tick(Enemy *e, int i, const EnemyTarget *p, uint32_t d)
         if (e->sub == 0) {
             e->sub = 1;
             e->ga_hit = 0;
-            sound_at(e, 3);
         }
         int done = anim_step(e, &fwd);
         if (fwd > 0)
@@ -17605,6 +17736,66 @@ static void g1_breathe(Enemy *e, int base)
         shape_set(e, part, 1, base - bk_breaths[bk.breath] * 5);
 }
 
+// His face as he screams at the end of the change (0x80106bd8): four triangles and two quads of the
+// head (part 3, first page) show other places of the texture. As the lists of the PS1 name them
+// (0x80100128, 0x80100130), counted in the display list.
+#define G1_HEAD 3
+#define G1_HEAD_TRIS 106
+#define G1_HEAD_QUADS 23
+static struct {
+    uint8_t found, frame;       // corners found (20); the frame the list shows
+    uint16_t at[20];            // words of model.data
+} g1_face;
+
+static void g1_find_face(const EnemyType *t)
+{
+    static const uint8_t faces[6] = { 32, 85, 92, 104, G1_HEAD_TRIS + 9, G1_HEAD_TRIS + 22 };
+    static const uint8_t params[4] = { 1, 1, 1, 2 }; // 0x20-0x23: colour, normal, texture, vertex
+    const uint32_t *words = (const uint32_t *)t->model.data;
+    uint32_t off = t->model.lists[G1_HEAD * t->pages];
+    int corner = 0, n = 0;
+    memset(&g1_face, 0, sizeof(g1_face));
+    if (!off)
+        return;
+    const uint32_t *w = words + off / 4, *end = w + 1 + w[0];
+    for (w++; w < end;)
+        for (uint32_t cmds = *w++; cmds; cmds >>= 8) {
+            int cmd = cmds & 255;
+            if (cmd == 0x22) {
+                int face = corner < G1_HEAD_TRIS * 3 ? corner / 3 : G1_HEAD_TRIS + (corner - G1_HEAD_TRIS * 3) / 4;
+                corner++;
+                for (int k = 0; k < 6; k++)
+                    if (faces[k] == face && n < 20 && w - words <= 0xFFFF)
+                        g1_face.at[n++] = (uint16_t)(w - words);
+            }
+            w += cmd == 0x40 ? 1 : cmd >= 0x20 && cmd <= 0x23 ? params[cmd - 0x20] : 0;
+        }
+    if (n == 20 && corner == G1_HEAD_TRIS * 3 + G1_HEAD_QUADS * 4)
+        g1_face.found = 20;
+}
+
+static void g1_face_tick(const EnemyType *t)
+{
+    static const uint8_t script[5][2] = { { 0, 5 }, { 1, 4 }, { 2, 40 }, { 1, 4 }, { 0, 2 } }; // frame, ticks (0x8010750c)
+    static const uint8_t place[3][2] = { { 0x2F, 0x3E }, { 0x43, 0x5F }, { 0x43, 0x6D } };     // 0x80100134
+    if (bk.face_at == 5)
+        return;
+    if (bk.face_hold) {
+        bk.face_hold--;
+        return;
+    }
+    int f = script[bk.face_at][0], was = g1_face.frame;
+    bk.face_hold = script[bk.face_at++][1];
+    if (f == was || !g1_face.found)
+        return;
+    uint32_t *words = (uint32_t *)t->model.data;
+    for (int k = 0; k < g1_face.found; k++) {
+        words[g1_face.at[k]] += (uint32_t)((place[f][0] - place[was][0]) * 16 + (place[f][1] - place[was][1]) * 0x100000);
+        DC_FlushRange(&words[g1_face.at[k]], 4);
+    }
+    g1_face.frame = (uint8_t)f;
+}
+
 static void g1_spawn(Enemy *e)
 {
     int v = e->flags & 0xFFF;
@@ -17901,6 +18092,7 @@ static void g1_tick(Enemy *e, int i, const EnemyTarget *p, uint32_t d)
         case 5:
             if (e->timer-- <= 0) {
                 e->sub = 6;
+                bk.face_at = bk.face_hold = 0;
                 bk_look(0, 0);
             }
             g1_breathe(e, 0);
@@ -17919,10 +18111,12 @@ static void g1_tick(Enemy *e, int i, const EnemyTarget *p, uint32_t d)
             int done = anim_step(e, NULL);
             if (e->sub == 6 && e->key == 50) {
                 e->sub = 7;
+                bk.face_at = bk.face_hold = 0;
                 set_anim(e, SET_GAIT, 19, 0);
             } else if (e->sub == 7 && done) {
                 g1_enter(e, G1_WALK);
             }
+            g1_face_tick(&types[e->type]);
             break;
         }
         }
@@ -18345,6 +18539,7 @@ static void actor_tick(Enemy *e, int i, const EnemyTarget *p, uint32_t d)
         if (flag_get(2, 2) || e->plc.active) // 0x80100144; its scene (event 16, 2:7) does not stop it
             return;
         g_adult_tick(e, i, p, d);
+        ga_eye(e);
         ga_shape(e);
         return;
     }
@@ -23766,6 +23961,20 @@ static void tear_arm(Enemy *e)
 }
 
 // a dropped part falls until its lowest joint is near the floor
+static int piece_at_wall(const Model *m, const Piece *pc) // the first part of it (box flag 0x2000)
+{
+    int n, b = __builtin_ctz(pc->mask | 1u << 31);
+    int32_t t3[3];
+    if (b >= m->header->num_bones)
+        return 0;
+    chain_point(m, &pc->rot[0][0], POSE_BONES, pc->ofs, b, NULL, t3);
+    const RoomBox *boxes = game_room_boxes(&n);
+    for (int k = 0; k < n; k++)
+        if (box_near(&boxes[k], pc->x + t3[0], pc->z + t3[2], 100, level_bit(pc->y + pc->drop + t3[1]), 0x2000))
+            return 1;
+    return 0;
+}
+
 static void pieces_tick(void)
 {
     for (int i = 0; i < MAX_ENEMIES; i++) {
@@ -23801,6 +24010,11 @@ static void pieces_tick(void)
         pc->z += pc->vz;
         pc->drop += pc->fall_v;
         pc->fall_v += pc->grav;
+        // a wall within 100 turns it back at a quarter of its speed (0x80028124)
+        if (pc->goes && (pc->vx || pc->vz) && piece_at_wall(m, pc)) {
+            pc->vx = (int16_t)(-pc->vx / 4);
+            pc->vz = (int16_t)(-pc->vz / 4);
+        }
         int32_t rest = pc->floor - 80; // a joint lies about this high
         if (low + pc->drop >= rest) { // bounces twice at a quarter (0x8002802c)
             pc->drop = rest - low;
@@ -24025,6 +24239,7 @@ void enemy_tick(const EnemyTarget *p)
         }
         if (is_alligator(e)) {
             alligator_tick(e, i, p, d);
+            alligator_keys(e);
             continue;
         }
         if (is_g2(e)) {
@@ -25677,8 +25892,7 @@ static int enemy_struck(int best, int box, int zone, int weapon, int32_t x, int3
     }
     if (is_roach(e)) {
         e->hp -= damage[box];
-        game_blood(1, e->x, e->y, e->z, dir, 10, 0);
-        roach_shot(e);
+        roach_shot(e, weapon);
         return best;
     }
     if (is_glast(e)) {
@@ -26087,7 +26301,7 @@ ITCM_CODE static void draw_bone(const EnemyType *t, const Enemy *e, int bone)
     int acid = e->sp_acid && !e->charred && !e->body_dark && bone >= SP_LEG_PART(0) && bone < SP_LEG_PART(8) &&
                (e->sp_acid >> ((bone - SP_LEG_PART(0)) / 2) & 1) && is_spider(e);
     int red = sut.red && bone >= 8 && bone <= 11 && is_super_tyrant(e);
-    if (tint && t->type == TYPE_G_ADULT)
+    if (tint && (t->type == TYPE_G_ADULT || (e->state == G2_PUPPET && t->type == TYPE_G2 && (bone == 4 || bone == 5))))
         part_colour(bk.tint[bone]);
     else if (tint)
         part_light(bk.tint[bone]);

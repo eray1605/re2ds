@@ -284,7 +284,7 @@ In order of work:
   data `shot_fx[]`. Continuous fire for 0x0F/0x10: `auto_fire_tick`.
 - Special moves: climbing/jumping down via the room's RBJ animations 6-9.
 - Death sequence (`die_tick`): DIEDEMO.BIN reimplementation (white flash, orbit camera,
-  YOU DIED picture, fade) then a new game / load.
+  blood and the waving YOU DIED (died.c), fade) then a new game / load.
 
 ### 4.3 Enemies (`enemy.c`)
 
@@ -325,7 +325,7 @@ Per type (details and PS1 addresses in `docs/enemy-zombie.md` and `docs/enemy-ot
 | 0x2d | zombie arms | HIDDEN, WAVE, REACH, HOLD, RETRACT, JOIN, GONE | room 205; hold Leon, no damage; `hide_bones` hides the model's other arm |
 | 0x3a | giant moth | PERCH, TAKEOFF, IDLE, DECIDE, HOVER, APPROACH, SPORE, CLING, FLYOFF | room 613; clings: 3 HP / 4 ticks |
 | 0x3b | larvae | CRAWL, SPIT, DROP, SIT, CIRCLE, SPAWNER | 1 HP; variants 2 and 4 only spawn others (`LV_SPAWNER`, `LV_SPAWNER5`) |
-| 0x2e/0x39 | Ivy | WAIT, WALK, TURN, AWAY, SWIPE, SPIT, KILL, PLANTED, GRAB, OPEN | enemy-others.md 11; torn off limbs missing |
+| 0x2e/0x39 | Ivy | WAIT, WALK, TURN, AWAY, SWIPE, SPIT, KILL, PLANTED, GRAB, OPEN | enemy-others.md 11; torn off limbs: `ivy_torn` |
 | 0x2f | the room's vines | SWAY, BURN | Ivy's own are `ivy_vines[]` |
 | 0x31 | Birkin G2 | ENTER, WALK, LUNGE, SWIPE, CLOSE, SWEEP, FLINCH, PUPPET | room 509; entrance via member 0x17 |
 | 0x34 | Birkin's last form | WAIT, DROP, WALK, CLAW, PATH, CHANGE, FLINCH, SECOND (after the change: `gl_mode`, the PS1's modes 3-17) | room 617; signals 1/2/4/8/0x10 via member 0x17 |
@@ -336,7 +336,7 @@ Per type (details and PS1 addresses in `docs/enemy-zombie.md` and `docs/enemy-ot
 | 0x30 | Birkin G1 | G1_CHANGE, WALK, SWING, QUICK, CHOP, FINISH, BACK, STUCK, ROAR, REEL, LAST, FLEE | room 303 (Leon B); change via member 0x17 |
 | 0x33 | Birkin, 509 of Leon B | GB_INTRO, STAND, WALK, SPIN, SWING, CHAIN, SEIZE, LEAP, STAGGER, ROAR | change via member 0x17, answers with 0x18 = 1 (the script waits for it) |
 | 0x36 / 0x37 | the last Birkin and his four tentacles | GM_WAIT, ADVANCE, ENTER, BACK, KILL, FLINCH; tentacles by commands | room 704 (Leon B); trigger bit 0 starts the scene, bit 1 = dead; `docs/enemy-others.md` section 21 |
-| 0x27 0x28 | scene actors / plain fights | ACT_STAND (no set flag), ACT_IDLE/WALK/ATTACK/FLINCH | stand-ins, table actor_types |
+| 0x27 0x28 | scene actors / plain fights | ACT_STAND (no set flag), ACT_IDLE/WALK/ATTACK/FLINCH | own fights (`em_*`, `ga_*`), table actor_types |
 | 0x2c | the burning arm of 603 (Leon B) | ACT_STAND | done, enemy-others.md section 16 |
 | 0x2b | second tyrant (702) | SUT_ENTER/WALK/SWING/BOTH/CHARGE/STAB/DRAW/STAND/REACT, his end `sut_scene` | done, enemy-others.md section 16 |
 | others | none left in Leon's rooms | (zombie AI + `strike` as a fallback) | |
@@ -400,7 +400,7 @@ This is why a missing character (e.g. the partner before this session) freezes s
   alone lies over the game (`msgtop.c`, sprites).
 - `menu_overlay` draws another picture on the lower screen (the options); `menu_overlay_end`
   gives it back.
-- Text: `text_wrapped` stops at `\f` (page) and `\v` (question); `draw_message` shows a page
+- Text: `page_end` stops at `\f` (page) and `\v` (question); `draw_message` shows a page
   (4 lines; 3 + YES/NO for questions). Left/right selects; A confirms, B = no; the answer is
   written to flag 11:0x1F before the message closes (scripts check it right after).
 - Inventory: 8 slots, 10 with the side pack (`inventory_slots()`, flag 8:0x3f), and Leon's own item (the lighter, flag 3:0xa2) in a box under the
@@ -428,7 +428,7 @@ This is why a missing character (e.g. the partner before this session) freezes s
 ### 4.8 Saving (`save.c`, `save.h`)
 
 - `re2ds.sav` on the SD card (libfat), header "RSV1", version, slot count, slot size.
-  `SAVE_VERSION 9`. Written as `re2ds.tmp` first and read back, then renamed (`tests/save_host.c`
+  `SAVE_VERSION 10`. Written as `re2ds.tmp` first and read back, then renamed (`tests/save_host.c`
   cuts the power at every step). Older versions are read as a prefix (new fields stay zero).
   Version 10: `rounds` (scenarios B finished). Door locks are the PS1's flags 1f:n as well as `locks`.
 - `SaveSlot`: stage, room, camera, position, HP, inventory, item box, door locks, script
@@ -436,7 +436,7 @@ This is why a missing character (e.g. the partner before this session) freezes s
 
 ### 4.9 Sound, music, voices, movies
 
-- `sound.c`: banks "RBS1" (`SoundBankHeader`, entries by note range, 8-bit when
+- `sound.c`: banks "RBS2" (`SoundBankHeader`, entries by note range with the tone's volume, 8-bit when
   `reserved == 1`). Banks: room bank (footsteps, room effects), enemy bank (chosen by
   `pick_enemy_bank()` from the voice kinds of spawned enemies), weapon bank (ARMSnn), voice
   bank (CORE00), door banks.
@@ -458,7 +458,7 @@ This is why a missing character (e.g. the partner before this session) freezes s
 
 `SCE_TERMINAL = 14`. `terminal_start(a)`: program `data[0] & 3`, screen camera `data[2]` (the
 hall: camera 15, the computer's desktop); 0 = door lock service (implemented), 1 = fingerprint
-check (`terminal_rodem_fingerprint 0x800384dc`, "The computer does not respond." for now).
+check (`terminal_rodem_fingerprint 0x800384dc`, ported: `TR_*`, main.c).
 `terminal_tick` runs at the game's rate while `term.active` (the game ticks stop): it cuts to
 the screen camera, opens a window over 12 ticks, types the PS1's texts into it a character a
 tick (sound 0x10; `|n` colour, `]` line, `[nnn` pause), waits for A/B after each, asks for the
@@ -479,7 +479,7 @@ picture reloads afterwards); the font is libnds' 8 x 8 squeezed to 6 columns. De
 | room (`RoomHeader`) | `room/roomSRR0.bin` | cameras, switches, boxes, doors, scripts, messages (ASCII + `\n \f \v`), floor sounds |
 | RMD1 (`ModelHeader`) | `model/*.bin`, `room/*_rbj*.bin` | bones, display lists, frames (offset, speed, rotations x8), animations (pool entries frame \| flags<<12) |
 | `_sets.bin` | `model/emXX_sets.bin` | u8 count, u16 first animation per set |
-| RBS1 | `sound/*.bin` | sound banks |
+| RBS2 | `sound/*.bin` | sound banks |
 | RMU1 | `music/*.bin` | music (format 1 = 8-bit) |
 | RMV3 (RMV1/RMV2) | `movie/*.bin` | movies: key frames + tile deltas, 8-bit audio (older: whole frames) |
 | RIT1 | `menu/items.bin` | icons, palette, portrait, item names |
@@ -550,7 +550,7 @@ tools/build_assets.sh <extracted disc dir> [ROOM1000 ROOM1010 ...]
 | map | `map2ds.py` | SLES_009.72 + MAPS.PIX | `menu/maps.bin` (RMP1) |
 | ROM icon | `icon2ds.py` | TIT_BG.TIM (eye) + TMOJI.TIM ("2") | `build/icon.bmp` (32x32, 16 colours) |
 | documents | `files2ds.py` | FILES.TIM | `files/*` |
-| YOU DIED | `die2ds.py` | DIED00.DIE | `die/died00.bin` |
+| YOU DIED | `die2ds.py` | DIED00.DIE | `die/died00.bin`, `die/died00_snd.bin` |
 | ending | `ending2ds.py` | ENDING.BIN, END00.TIM, END10-14.TIM | `ending/pic0..4.bin`, `ending/text.bin` |
 | voices | `xa2ds.py` | STAGEn.BIN + VOICE0n.XAS.raw2352 | `voice/*` |
 | movies | `str2ds.py --fps` | *.STR.raw2352 | `movie/*.bin` (15 fps opening, 10 fps in-game, to fit 512 MB) |
@@ -599,7 +599,7 @@ DS screen; only host tests. **Host tests run the real engine C files with stubbe
 | `save_host.c` | see the file's head | the power goes at every step of a save; the slots must be the old or the new ones |
 | `player_host.c` | see the file's head | Leon to Ada and back at the doors, with a save in between; the clothes of 208 |
 | `cutscene_host.c` | `cc -Itests/stubs -Isource tests/cutscene_host.c source/script.c source/enemy.c source/plc.c -o build/cutscene_host` | `./build/cutscene_host nitro:/room/room3010.bin <event> [ticks]` — runs a scene (plc, messages, cuts, voices, spawns); ends when no thread runs. Loads `_rbj_eN.bin` and `_rbj_p.bin`. `PREFLAG=4:89` sets flags before the room script (comma list), `PX`/`PY`/`PZ` place Leon, `FROM=0x404 CUT=8` lets him come from a room, `PLAYER=14` as Ada; event `-1` = only the arrival. `TRACE_MEMBERS=1` prints the script's enemy member sets (e.g. when room 201's event 4 signals its licker). |
-| `door_host.c` | `cc -Itests/stubs -Isource tests/door_host.c source/script.c -o build/door_host` | `build/door_host 0` — door program positions; `DOOR_DUMP=30,120` dumps frames. **Stale:** misses many `game_*` stubs and does not link. |
+| `door_host.c` | `cc -Itests/stubs -Isource -ffunction-sections -Wl,-dead_strip tests/door_host.c source/script.c -o build/door_host -lm` | `build/door_host 0` — door program positions; `DOOR_DUMP=30,120` dumps frames. |
 | `music_host.c` | `cc -O1 -g -fsanitize=undefined -Itests/stubs -Isource tests/music_host.c -o build/music_host -lm` (`-DMAX_VOICES=n` to try other limits) | `./build/music_host <stage> <room hex> [seconds] [frame:id:op,...] [slow]` — plays a room's music: voices busy, notes that took a sounding voice (held / fading), DS channels missing (one-shots free theirs at their end), sound messages per frame, summed channel volume (peak/average; the DS clips past about 127, the music's limit is 160). |
 
 `tests/stubs/` holds a fake `nds.h` etc. **When adding a new `game_*` hook called from
@@ -739,11 +739,9 @@ Specific risks:
 1. The enemies follow the PS1's states since December 2026 (docs/enemy-*.md); none of that was
    checked in the game yet. Mr X (Leon B) appears where the scripts put him, goes down under fire
    and gets up again (`docs/enemy-others.md` section 6).
-2. SMG / flamethrower continuous fire: flamethrower has no flame effect sprite yet (only sound
-   and damage); SMG casing rate maybe too high. The rocket launcher (Leon B) hits at once
-   (no flying rocket). Update November 2026: the flamethrower's flame was there already,
-   the rocket now flies (core effect 2 sub 5, `rocket_tick`, 768 a frame from the effect's own data) and Mr X
-   flinches and goes down under 20000 HP (`tyrant_shot`).
+2. Continuous fire: the SMG's casing rate is maybe too high. The rocket flies (core effect 2
+   sub 5, `rocket_tick`, 768 a frame from the effect's own data) and Mr X flinches and goes
+   down under 20000 HP (`tyrant_shot`).
 3. Leon B: chosen at NEW GAME (the PS1 needs Claire A's clear data from disc 2); its start
    from ENDING.BIN, the rest is the room scripts with flag 1:1 - not played through.
 4. Terminals: door lock service and the RODEM fingerprint registry (name board) ported.

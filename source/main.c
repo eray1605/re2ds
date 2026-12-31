@@ -19,6 +19,7 @@
 
 #include "assets.h"
 #include "script.h"
+#include "died.h"
 #include "door.h"
 #include "debugtop.h"
 #include "enemy.h"
@@ -167,6 +168,7 @@ static struct {
     int8_t fall_dx, fall_dz;
     int16_t fall_speed, fall_accel, fall_turn, fall_angle, fall_y, fall_ground;
     int16_t tilt[2];   // drawn turned about x / z by the fall (RE2 units)
+    uint8_t burst;     // its polygons fly apart: ticks since, 1 = the first (part flags 0x4a)
 } objects[MAX_OBJECTS];
 // obj[0] of a room object (obj_model_set's be_flg | 1)
 #define OBJ_ON 0x0001
@@ -231,7 +233,6 @@ static struct {
     int anim, key;
     int slope;                // RoomBox index of the slope/stairs Leon is on, -1 = none
     int32_t fall_speed;       // jump down: rises by 1 per tick, y += speed * 30 (pl_move_09)
-    int32_t ground;           // jump down: height to land on
     const Model *set;         // animation set: &leon, &rbj or an enemy's (held)
     int32_t slope_base;       // height of that slope's bottom edge
     int16_t hp;               // 200 at the start (PS1 obj+0x156)
@@ -286,7 +287,7 @@ static void *weapon_bank;         // ARMSnn (PS1 bank 1): the shot is sound 0
 
 static void room_sound(int sound) // heard the same everywhere
 {
-    sound_play(room_bank, sound, 110, 64);
+    sound_play_flat(room_bank, sound);
 }
 static void *enemy_bank;            // the room's enemy sounds (ENEMSE set, bank 3)
 static void *partner_bank;          // ARMS02 for the partner's shots, loaded at her first
@@ -301,11 +302,10 @@ static uint8_t *enemy_pairs;        // voice kind pairs per set (enemse2ds.py)
 //   orbit    black background; a free camera 3000 away and 1000 above Leon's
 //            hip circles him and closes in (0x80191200, parameters per
 //            killer in 0x801933ac, the zombie row used here)
-//   picture  DIED00.DIE behind him, his light flashes red (0x80190e88)
+//   picture  splashes of blood and YOU DIED behind him (died.c), his light flashes red (0x80190e88)
 //   fade     the camera rises and spins, the light dies, the screen fades
 //            out (0x80191080); the PS1 then goes to the title, here a new
 //            game starts
-// The PS1 draws the picture as a 16 x 16 grid that ripples; here it fades in.
 enum { DIE_OFF, DIE_WAIT, DIE_FLASH, DIE_ORBIT, DIE_PICTURE, DIE_FADE };
 // Who killed him (0x800c79a8, set with 0x800c77b4 & 0x100): only the kills with a scene of their
 // own name him, a plain blow does not. type 0 = nobody
@@ -351,7 +351,6 @@ static struct {
     const DieRow *row;
 } die;
 static RoomCamera die_cam;          // the free camera while die.step >= DIE_ORBIT
-static uint16_t die_palette[256];
 
 static void render_frame(void);
 static int floor_sound(void);
@@ -381,6 +380,8 @@ static void texture_write(void *dst, const uint8_t *src, int bytes)
     VRAM_C_CR = cr_c;
     VRAM_D_CR = cr_d;
 }
+
+void game_texture_write(void *dst, const uint8_t *src, int bytes) { texture_write(dst, src, bytes); }
 
 // One 256x256 texture for the camera masks, reserved before the enemy and
 // effect textures: allocating it anew per camera (up to 64 KB) failed once
@@ -1233,10 +1234,67 @@ static void draw_water(int n, int level)
     }
 }
 
+// Object n bursts (0x80034a34, drawn by 0x8002c86c / 0x8002cbbc like a part of an enemy, enemy.c
+// Burst): every face goes along its normal, half as bright, all of it up 10 a tick; 29 ticks. The
+// lists hold no normals: the face's own, in quarters of its length, stands for its first corner's.
+#define OBJ_BURST_TICKS 29
+void game_object_burst(int n)
+{
+    if (n >= 0 && n < MAX_OBJECTS)
+        objects[n].burst = 1;
+}
+
+static void draw_object_burst(int n, uint32_t list)
+{
+    int t = objects[n].burst, far = 3 * t * (61 - t); // table 0x800960e8: 180, 354 ... 2790
+    const uint32_t *w = (const uint32_t *)(obj_data + list);
+    uint32_t len = *w++, tex[4] = { 0 };
+    int16_t v[4][3];
+    int corners = 3, corner = 0;
+    glColor3b(128, 128, 128);
+    for (uint32_t k = 0; k < len;) {
+        uint32_t ids = w[k++];
+        for (; ids; ids >>= 8) {
+            int cmd = ids & 0xFF;
+            if (cmd == 0x40) {
+                corners = w[k] == 1 ? 4 : 3;
+                corner = 0;
+                glBegin(w[k++]);
+            } else if (cmd == 0x22) {
+                tex[corner] = w[k++];
+            } else if (cmd == 0x23) {
+                v[corner][0] = (int16_t)w[k];
+                v[corner][1] = (int16_t)(w[k] >> 16);
+                v[corner][2] = (int16_t)w[k + 1];
+                k += 2;
+                if (++corner < corners)
+                    continue;
+                corner = 0;
+                float a[3], b[3], c[3], l;
+                for (int q = 0; q < 3; q++)
+                    a[q] = v[1][q] - v[0][q], b[q] = v[2][q] - v[0][q];
+                c[0] = a[2] * b[1] - a[1] * b[2], c[1] = a[0] * b[2] - a[2] * b[0], c[2] = a[1] * b[0] - a[0] * b[1];
+                l = sqrtf(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+                for (int j = 0; j < corners; j++) {
+                    glTexCoord2t16(tex[j] & 0xFFFF, tex[j] >> 16);
+                    int d[3];
+                    for (int q = 0; q < 3; q++)
+                        d[q] = v[j][q] + (l > 0 ? (int)floorf(c[q] * 4 / l) * far : 0);
+                    glVertex3v16(d[0], d[1], d[2]);
+                }
+            }
+        }
+    }
+    glEnd();
+    glColor3b(255, 255, 255);
+}
+
 static void draw_object_faces(int n, uint32_t list, int water, int level)
 {
     if (water)
         draw_water(n, level);
+    else if (objects[n].burst)
+        draw_object_burst(n, list);
     else
         glCallList((const u32 *)(obj_data + list));
 }
@@ -2251,35 +2309,15 @@ static void die_orbit_start(void)
     die_camera_tick();
 }
 
-static void die_show_picture(void)
+// the writing and the blood, while the screen is white: into the texture of the masks, which the
+// free camera has none of
+static void die_load_picture(void)
 {
     char path[32]; // table 0x801931cc: Hunk and To-fu have their own
     snprintf(path, sizeof(path), "nitro:/die/died%02x.bin",
              player.type == PLAYER_HUNK || player.type == PLAYER_TOFU ? player.type : 0);
-    BgHeader *bg = asset_load(path, NULL);
-    if (!bg || bg->magic != BG_MAGIC) {
-        asset_free(bg);
-        return;
-    }
     pan_free();
-    decompress(bg + 1, bg_ram, LZ77);
-    memcpy(die_palette, bg->palette, sizeof(die_palette));
-    asset_free(bg);
-    for (int i = 1; i < 256; i++)
-        BG_PALETTE[i] = 0;
-    DC_FlushRange(bg_ram, BG_BYTES);
-    dmaCopy(bg_ram, BG_GFX, BG_BYTES);
-    bgShow(bg_id);
-}
-
-// the picture's palette at level / 16
-static void die_picture_level(int level)
-{
-    for (int i = 1; i < 256; i++) {
-        uint16_t c = die_palette[i];
-        int r = (c & 31) * level / 16, g = (c >> 5 & 31) * level / 16, b = (c >> 10 & 31) * level / 16;
-        BG_PALETTE[i] = RGB15(r, g, b);
-    }
+    died_load(path, mask_tex);
 }
 
 static void start_game(void);
@@ -2335,11 +2373,12 @@ static void die_tick(void)
             die.step = DIE_ORBIT;
             die.t = 0;
             bgHide(bg_id);
+            die_load_picture();
             die_orbit_start();
             setBrightness(1, 0);
             if (die.lone) { // on by 2 (0x801905d4): no orbit
                 die.step = DIE_PICTURE;
-                die_show_picture();
+                died_start(0);
             }
         } else {
             setBrightness(1, die.flash * 16 / 32767);
@@ -2351,12 +2390,11 @@ static void die_tick(void)
             die.step = DIE_PICTURE;
             die.t = 0;
             die.shrink = die.spin = die.rise = 0;
-            die_show_picture();
+            died_start(1);
         }
         break;
     case DIE_PICTURE:
-        if (die.t <= 32)
-            die_picture_level(die.t / 2);
+        died_tick();
         if (die.lone) {
         } else if (die.t >= 6 && die.t < 10) { // red flash, then towards grey
             die.light[0] = 255;
@@ -2376,6 +2414,7 @@ static void die_tick(void)
         }
         break;
     case DIE_FADE:
+        died_tick();
         die_camera_tick();
         if (die.ambient > 0)
             die.ambient--;
@@ -2386,6 +2425,7 @@ static void die_tick(void)
         if (die.t >= 163) {
             setBrightness(1, -16);
             die.step = DIE_OFF;
+            died_free();
             killer.type = 0;
             bgShow(bg_id);
             start_game();
@@ -2628,6 +2668,15 @@ static void render_frame(void)
     const RoomCamera *cam = view_camera();
     setup_projection(cam);
     find_carriers();
+    // Translucent polygons blend with the background layer (REG_BLDCNT); the free camera has none
+    // behind it, so there they do among themselves and with black.
+    if (die.step >= DIE_ORBIT) {
+        glEnable(GL_BLEND);
+        glClearColor(0, 0, 0, 31);
+    } else {
+        glDisable(GL_BLEND);
+        glClearColor(0, 0, 0, 0);
+    }
     bars_draw();
     // Textures are modulated with the vertex colour: white but for the death.
     model_colour();
@@ -2636,6 +2685,10 @@ static void render_frame(void)
     if (die.step < DIE_ORBIT) {
         glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(2));
         draw_masks();
+    }
+    if (die.step >= DIE_PICTURE) {
+        died_draw();
+        model_colour();
     }
     glPolyFmt(POLY_ALPHA(31) | cull_models | POLY_ID(1) | game_light_character(player.x, player.y, player.z));
     draw_player();
@@ -2656,7 +2709,8 @@ static void render_frame(void)
         ;
     gx_vertices_last = GFX_VERTEX_RAM_USAGE;
     gx_polygons_last = GFX_POLYGON_RAM_USAGE;
-    glFlush(0);
+    // the writing over the fading blood: in the order drawn, not sorted by their rows
+    glFlush(die.step >= DIE_PICTURE ? GL_TRANS_MANUALSORT : 0);
 }
 
 static int script_dark;             // 0-16: how dark the scripts' fades have the screen (script_fade_tick)
@@ -3011,6 +3065,26 @@ static void update_height(void)
         player.y = player_floor() * FLOOR_HEIGHT;
     player.slope = -1;
 }
+
+// What a fall ends on (FUN_8004c348 with 0x8000; pl_move_09 asks every tick, 0x8003bc08):
+// the highest top of a box under him, else the ground. The way down from 603's crates is two
+// floors; always one, and he stood in the air there, where neither the lift nor a door answers.
+static int32_t ground_under(int32_t x, int32_t z, int32_t y)
+{
+    int32_t ground = 0;
+    for (int i = 0; i < room.header->num_boxes; i++) {
+        const RoomBox *b = &room.boxes[i];
+        if (!(b->flag & BOX_PLAYER) || !b->floors || b->shape == SHAPE_JUMP_DOWN || is_slope(b))
+            continue;
+        int32_t foot = FLOOR_HEIGHT * __builtin_ctz(b->floors);
+        int32_t top = FLOOR_HEIGHT * (b->type >> 6 & 31) - 100 * (b->type >> 11);
+        if (foot >= y && top >= y && top < ground && penetration(b, x, z) > 0)
+            ground = top;
+    }
+    return ground;
+}
+
+int32_t game_ground(int32_t x, int32_t z, int32_t y) { return ground_under(x, z, y); }
 
 // Camera switching. Zones are given for the room's normal cameras; scripts
 // can show another picture for a camera with cut_replace (room 107 shows 6 and
@@ -3743,7 +3817,8 @@ int game_plc(int work_type, int index, const uint8_t *ins)
     return 1;
 }
 
-static void leon_sound(const void *bank, int sound, int level);
+static void leon_sound(const void *bank, int sound);
+static void leon_step(const void *bank, int sound);
 // one game tick of a scripted Leon
 static void script_move_tick(void)
 {
@@ -3751,7 +3826,7 @@ static void script_move_tick(void)
     plc_tick(&player.plc, &b);
     player_body_back(&b);
     if (b.footstep)
-        leon_sound(room_bank, floor_sound(), 100);
+        leon_step(room_bank, floor_sound());
     update_height();
     check_camera_switch();
 }
@@ -3790,12 +3865,12 @@ void game_enemy_shadow(int slot, int r, int g, int b, int w, int h, int ox, int 
 // 250, the table 0x800a0090), and a wall in between (box flags 0x8400, from
 // the camera to 1500 above the place) leaves 65 %. The PS1 gives the two
 // volumes to the voice; the DS has one and a pan, that halves a middle sound.
-// level: the volume of a sound right at the camera.
+// A weapon's gets 10 more (0x80057ecc). clear: no wall dulls it.
 static int line_blocked(int32_t x0, int32_t y0, int32_t z0, int32_t x1, int32_t y1, int32_t z1, uint16_t any);
-static void sound_at(const void *bank, int sound, int level, int32_t x, int32_t y, int32_t z)
+static void sound_at(const void *bank, int sound, int clear, int32_t x, int32_t y, int32_t z)
 {
     if (cur_cam < 0 || !room.data) {
-        sound_play(bank, sound, level, 64);
+        sound_play(bank, sound, 127, 64);
         return;
     }
     const RoomCamera *c = &room.cameras[cur_cam];
@@ -3812,32 +3887,41 @@ static void sound_at(const void *bank, int sound, int level, int32_t x, int32_t 
     int near = 127 - less;
     if (less < far)
         far -= less;
-    if (line_blocked(c->from[0], c->from[1], c->from[2], x, y - 1500, z, 0x8400)) {
+    if (!clear && line_blocked(c->from[0], c->from[1], c->from[2], x, y - 1500, z, 0x8400)) {
         near = near * 65 / 100;
         far = far * 65 / 100;
     }
+    if (bank == weapon_bank || bank == partner_bank) {
+        near = near < 117 ? near + 10 : 127;
+        far = far < 117 ? far + 10 : 127;
+    }
     int right = across > 0.0f ? near : far, left = across > 0.0f ? far : near;
-    sound_play(bank, sound, (left + right) * level / 254, left + right ? 128 * right / (left + right) : 64);
+    sound_play(bank, sound, (left + right) / 2, left + right ? 128 * right / (left + right) : 64);
 }
 
 void game_enemy_sound(int sound, int32_t x, int32_t z)
 {
-    sound_at(enemy_bank, sound, 127, x, player.y, z);
+    sound_at(enemy_bank, sound, 0, x, player.y, z);
 }
 
-static void leon_sound(const void *bank, int sound, int level) // at Leon
+static void leon_sound(const void *bank, int sound) // at Leon
 {
-    sound_at(bank, sound, level, player.x, player.y, player.z);
+    sound_at(bank, sound, 0, player.x, player.y, player.z);
+}
+
+static void leon_step(const void *bank, int sound) // every other one by chance a semitone higher (0x80057d94)
+{
+    leon_sound(bank, rand() & 1 ? sound | SOUND_HIGHER : sound);
 }
 
 void game_player_voice(int sound)
 {
-    leon_sound(voice_bank, sound, 127);
+    leon_sound(voice_bank, sound);
 }
 
 void game_player_thud(void) // the floor's sound of a fall (its first is a step, then a running one)
 {
-    leon_sound(room_bank, floor_sound() + 2, 110);
+    leon_sound(room_bank, floor_sound() + 2);
 }
 
 // FUN_8003cf38: bites under 41 count 1.5 times; at the first drop below 0 by
@@ -4061,7 +4145,7 @@ static int swat_tick(void)
         if ((++player.down_time > 5 && stopped) || player.down_time > 60) {
             down_anim(DOWN_SLID, 0);
             game_player_voice(2);
-            leon_sound(room_bank, SND_DOWN_WALL, 110);
+            leon_sound(room_bank, SND_DOWN_WALL);
         }
         return 1;
     }
@@ -4152,11 +4236,11 @@ static int toss_tick(void)
         if (wall) {
             down_anim(DOWN_TOSS_WALL, 1);
             game_player_voice(2);
-            leon_sound(room_bank, SND_DOWN_WALL, 110);
+            leon_sound(room_bank, SND_DOWN_WALL);
         } else if (--player.down_time <= 0) {
             down_anim(DOWN_TOSS_LAND, 4);
             player.down_time = 0;
-            leon_sound(room_bank, SND_DOWN_STAGGER, 110);
+            leon_sound(room_bank, SND_DOWN_STAGGER);
         }
         break;
     }
@@ -4344,11 +4428,11 @@ static void down_tick(void)
         player.down_speed += 150;
         if (hit_wall) {
             down_anim(DOWN_WALL, 0);
-            leon_sound(room_bank, SND_DOWN_WALL, 110);
+            leon_sound(room_bank, SND_DOWN_WALL);
             game_player_voice(2);
         } else if (!player.hurt_ticks) {
             down_anim(DOWN_STAGGER, 3);
-            leon_sound(room_bank, SND_DOWN_STAGGER, 110);
+            leon_sound(room_bank, SND_DOWN_STAGGER);
         } else if (!done) {
             player.key++;
         }
@@ -4764,7 +4848,7 @@ void game_item_use(int item)
 
 void game_menu_sound(int sound)
 {
-    sound_play(voice_bank, sound, 127, 64);
+    sound_play_flat(voice_bank, sound);
 }
 
 void game_blood(int kind, int32_t x, int32_t y, int32_t z, int16_t dir, int speed, int32_t floor_y)
@@ -4991,14 +5075,14 @@ int game_blocked(int32_t from_x, int32_t from_z, int32_t x, int32_t z, int32_t y
 // Puts an enemy's circle out of the boxes that stop enemies (FUN_80048964 with 0x400 and its
 // handlers per shape). A box he already stood in (from) is left out: the script put him there
 // (room 101's window). Returns the last box touched + 1, 0 = none.
-int game_push_out(int32_t *x, int32_t *z, int32_t from_x, int32_t from_z, int32_t radius, int32_t y)
+static int push_out(int32_t *x, int32_t *z, int32_t from_x, int32_t from_z, int32_t radius, int32_t y, uint16_t mask)
 {
     uint32_t floor = 1u << floor_of(y);
     int touched = 0;
     box_radius = radius;
     for (int i = 0; i < room.header->num_boxes; i++) {
         const RoomBox *b = &room.boxes[i];
-        if (!(b->floors & floor) || is_slope(b) || !(b->flag & BOX_ENEMY))
+        if (!(b->floors & floor) || is_slope(b) || !(b->flag & mask))
             continue;
         int32_t d = penetration(b, *x, *z);
         if (d <= 0 || penetration(b, from_x, from_z) >= radius)
@@ -5026,6 +5110,11 @@ int game_push_out(int32_t *x, int32_t *z, int32_t from_x, int32_t from_z, int32_
     return touched;
 }
 
+int game_push_out(int32_t *x, int32_t *z, int32_t from_x, int32_t from_z, int32_t radius, int32_t y)
+{
+    return push_out(x, z, from_x, from_z, radius, y, BOX_ENEMY);
+}
+
 // may an enemy that game_push_out moved stand at (x, z), though game_blocked says no? Not within
 // 100 of a box and not deeper in a room object
 int game_enemy_fits(int32_t from_x, int32_t from_z, int32_t x, int32_t z, int32_t y)
@@ -5051,11 +5140,10 @@ const RoomBox *game_room_boxes(int *count)
 // se_on (scd_op_36, 0x800527a4, FUN_80057364): bank (0 the last door's: its
 // sound 1 the door falling shut, 1 the weapon's, 2 the room's, 3 the enemies',
 // 4 CORE00: voices and the menu's clicks), sound, 0 = heard the same
-// everywhere / else at a place: of nothing, Leon, the partner, enemy or object
+// everywhere / else (2: walls do not dull it) at a place: of nothing, Leon, the partner, enemy or object
 // n, plus s16 x, y, z.
 void game_se_on(const uint8_t *ins)
 {
-    static const uint8_t levels[5] = { 127, 110, 110, 127, 127 };
     if (ins[1] >= 5)
         return;
     const void *banks[5] = { door_bank(), weapon_bank, room_bank, enemy_bank, voice_bank };
@@ -5069,18 +5157,19 @@ void game_se_on(const uint8_t *ins)
     else if (placed && kind >= 1 && kind <= 3)
         placed = character_place(kind == 3 ? index + 2 : kind - 1, at, &dir);
     if (!placed) {
-        sound_play(banks[ins[1]], ins[2], levels[ins[1]], 64);
+        sound_play_flat(banks[ins[1]], ins[2]);
         return;
     }
     for (int k = 0; k < 3; k++)
         at[k] += (int16_t)(ins[6 + 2 * k] | ins[7 + 2 * k] << 8);
-    sound_at(banks[ins[1]], ins[2], levels[ins[1]], at[0], at[1], at[2]);
+    sound_at(banks[ins[1]], ins[2], ins[3] == 2, at[0], at[1], at[2]);
 }
 
 void game_set_box_flag(int box, int flag)
 {
     if (box >= 0 && box < room.header->num_boxes) {
-        ((RoomBox *)room.boxes)[box].flag = flag; // room data lives in RAM
+        RoomBox *b = (RoomBox *)&room.boxes[box]; // room data lives in RAM
+        b->flag = (uint16_t)((b->flag & 0x7F) | (flag & 0xFF80)); // its shape stays (0x80052904): 112's ledges
         if (box < 64)
             scripted_boxes |= 1ull << box;
     }
@@ -5677,6 +5766,7 @@ static struct {
     int page;                   // loaded page, -1 none
     int shown_page;             // page on the screen (Y: another one)
     int stage, room;            // the room the shown page was picked for
+    int hint, hint_frame;       // st_map_hint: 1-4 a room to go to blinks instead, 0 none
     uint8_t *img;               // the page image, 256 x 256 (values 0-15)
     uint8_t *screen;            // 256 x 192, what is on the upper screen
     MapPiece pieces[32];
@@ -5887,7 +5977,7 @@ static void map_draw(int page, int here)
         int i = k % mapv.count, shadow = k < mapv.count ? 3 : 0;
         const MapPiece *p = &mapv.pieces[i];
         int seen = (map_seen[page] >> i) & 1;
-        if (!seen && ((p->hide[0] & 1) || !flag_get(FLAGS_MAP_FOUND, mapv.found)))
+        if (!seen && i != here && ((p->hide[0] & 1) || !flag_get(FLAGS_MAP_FOUND, mapv.found)))
             continue; // not visited, and no map of it yet (or left out in this scenario)
         int base = i == here ? 48 : seen ? 32 : 16;
         int x0 = p->x * num / den + 128 - 160 * num / den + shadow, y0 = p->y * num / den - up + shadow;
@@ -5911,6 +6001,20 @@ static void map_draw(int page, int here)
     menu_upper(out, NULL);
 }
 
+// st_map_hint (rooms 301, 304, 30B and 603): the PS1 opens the status screen on the map of another
+// floor, where the room to go to blinks, known or not (0x8006ab98, rooms 0x800a1b6c). The map is
+// always there on the DS: it turns to that page for a while; Y or a door ends it.
+#define HINT_FRAMES (12 * 60)
+#define SND_MAP_HINT 0x2B       // these four rooms have it
+static const struct { uint8_t page, room; } map_hints[5] = { { 5, 0x16 }, { 3, 0x1A }, { 5, 0x1A }, { 16, 0x07 }, { 3, 0x08 } };
+void game_map_hint(int n)
+{
+    if (n < 1 || n > 4)
+        return;
+    mapv.hint = n;
+    mapv.hint_frame = 0;
+}
+
 // once per DS frame; redraw: the screen was drawn over
 // true: the picture was drawn anew
 static int map_live(int redraw)
@@ -5923,8 +6027,17 @@ static int map_live(int redraw)
         mapv.room = cur_room;
         mapv.shown_page = page;
         mapv.off = 0;
+        mapv.hint = 0;
     }
-    if ((keysDown() & KEY_Y) && !menu_has_focus() && !menu_message_open() && !term.active) {
+    if (mapv.hint) {
+        if (mapv.hint_frame % 80 == 0 && mapv.hint_frame < 240)
+            room_sound(SND_MAP_HINT);
+        mapv.shown_page = map_hints[mapv.hint].page;
+        if (++mapv.hint_frame > HINT_FRAMES || ((keysDown() & KEY_Y) && !menu_has_focus() && !menu_message_open())) {
+            mapv.hint = 0;
+            mapv.shown_page = page;
+        }
+    } else if ((keysDown() & KEY_Y) && !menu_has_focus() && !menu_message_open() && !term.active) {
         // the next page with a visited room or its map found
         for (int k = 1; k < MAP_PAGES; k++) {
             int p = (mapv.shown_page + k) % MAP_PAGES;
@@ -5942,7 +6055,7 @@ static int map_live(int redraw)
     if (mapv.off)
         return redraw;
     // the current room blinks; no marker for Leon himself (the PS1 shows one)
-    int here = show == page ? map_piece(page, cur_room) : -1;
+    int here = mapv.hint ? map_piece(show, map_hints[mapv.hint].room) : show == page ? map_piece(page, cur_room) : -1;
     uint32_t key = (uint32_t)show << 26 ^ (uint32_t)(here & 31) << 21 ^ map_seen[show] * 2654435761u ^
                    (uint32_t)flag_get(FLAGS_MAP_FOUND, mapv.found) << 20;
     int fresh = redraw || key != mapv.key;
@@ -6348,6 +6461,7 @@ static const struct {
     { "116  Stairs", 1, 0x16, 1, 0, 0, -14700, -20553, 16384, { { 0 } }, 1 },
     { "304  Stairs", 3, 0x04, 1, 0, 0, -15900, -18905, 16384, { { 0 } }, 1 },
     { "701  Stairs", 7, 0x01, 2, 0, 0, -19899, -3700, 8192, { { 0 } }, 1 },
+    { "603  Jump down (crate)", 6, 0x03, 0, 0, 0, -10500, -3000, 16384, { { 4, 0x6B } }, 3 },
 };
 #define ROOM_TESTS ((int)(sizeof(room_tests) / sizeof(room_tests[0])))
 
@@ -7108,7 +7222,7 @@ static void object_fall_tick(int n)
         if (objects[n].pos[1] > objects[n].fall_ground) {
             objects[n].pos[1] = objects[n].fall_ground;
             objects[n].fall = 3;
-            leon_sound(room_bank, floor_sound() + 1, 110);
+            leon_sound(room_bank, floor_sound() + 1);
         }
         break;
     }
@@ -7191,6 +7305,12 @@ static void objects_tick(void)
     for (int n = 0; n < MAX_OBJECTS; n++) // FUN_8003353c, FUN_80033678 case 2
         if (objects[n].placed && objects[n].anim == 0x82 && ++objects[n].tick >= objects[n].hold * objects[n].frames)
             objects[n].tick = 0;
+    for (int n = 0; n < MAX_OBJECTS; n++)
+        if (objects[n].burst) {
+            objects[n].pos[1] -= 10;
+            if (++objects[n].burst > OBJ_BURST_TICKS)
+                objects[n].flags &= ~OBJ_ON;
+        }
     ObjBox b;
     int touched = 0, faced = -1;
     int pfloor = player_floor();
@@ -7500,7 +7620,7 @@ static int object_to_climb(void)
 // Down from the crate he stands on (FUN_80035148's second half): the place a
 // jump ahead (the RBJ jump moves him 1000) must be off the crate, free of
 // other objects and of walls on the floor below.
-static int crate_jump(int32_t *ground)
+static int crate_jump(void)
 {
     ObjBox b, o;
     if (!object_box(player.on_object, &b))
@@ -7516,8 +7636,24 @@ static int crate_jump(int32_t *ground)
     int floor = base / FLOOR_HEIGHT;
     if (blocked_for(BOX_PLAYER, 1u << (floor < 0 ? 0 : floor > 31 ? 31 : floor), player.x, player.z, x, z))
         return 0;
-    *ground = base;
     return 1;
+}
+
+// What he falls on from height y: a room box's top, the ground, or an object (FUN_8004c348's
+// first half; its number in *object, else -1), which he stands on then (0x8003bc5c): 603's crate
+static int32_t fall_ground(int32_t y, int *object)
+{
+    int32_t ground = ground_under(player.x, player.z, y);
+    *object = -1;
+    for (int n = 0; n < MAX_OBJECTS; n++) {
+        ObjBox b;
+        if (!object_box(n, &b) || b.cy - b.hy < y || b.cy - b.hy > ground ||
+            iabs32(player.x - b.cx) >= b.hx + CHAR_HALF || iabs32(player.z - b.cz) >= b.hz + CHAR_HALF)
+            continue;
+        ground = b.cy - b.hy;
+        *object = n;
+    }
+    return ground;
 }
 
 // pl_move_0a, once per game tick
@@ -7564,13 +7700,13 @@ static void push_tick(void)
             player.anim = PLD_PUSH_START;
             player.key = leon.anims[PLD_PUSH_START].count - 1;
             player.push_step = 6;
-            leon_sound(room_bank, SND_PUSH_END, 110);
+            leon_sound(room_bank, SND_PUSH_END);
             break;
         }
         int prev = player.key;
         player.key = (player.key + 1) % a->count;
         if (player.key == 1)
-            leon_sound(room_bank, SND_PUSH, 110);
+            leon_sound(room_bank, SND_PUSH);
         int32_t s0 = player.key == 0 ? 0 : model_frame(&leon, ANIM_FRAME(leon.anim_pool[a->first + prev]))->speed[0];
         int32_t s1 = model_frame(&leon, ANIM_FRAME(leon.anim_pool[a->first + player.key]))->speed[0];
         // The move walks 571 in its first 18 keys and stands (or steps back a
@@ -7931,7 +8067,7 @@ void game_partner_shot(int32_t x, int32_t y, int32_t z)
     roomfx_spawn(1, 0x00, x, y, z, GUN_FX(0x0E), 0);
     if (!partner_bank)
         partner_bank = sound_bank_load("nitro:/sound/arms02.bin");
-    sound_at(partner_bank, 0, 127, x, y, z);
+    sound_at(partner_bank, 0, 0, x, y, z);
 }
 
 // phase 4 (0x8004237c): plays move 16, sounds and loading on its keyframes;
@@ -7968,9 +8104,9 @@ static void drop_magazine(void)
 }
 
 // a casing hits the floor (FUN_8002038c, see roomfx.c)
-void game_casing_sound(int sound)
+void game_casing_sound(int sound, int32_t x, int32_t y, int32_t z)
 {
-    sound_play(weapon_bank, sound, 110, 64);
+    sound_at(weapon_bank, sound, 0, x, y, z);
 }
 
 static void reload_tick(void)
@@ -7978,14 +8114,14 @@ static void reload_tick(void)
     const Weapon *w = weapon_in_hand();
     if (!w || reload_move(w) >= leon.header->num_anims) { // no move for it: at once
         if (w)
-            leon_sound(weapon_bank, w->reload_sound[w->load_event], 127);
+            leon_sound(weapon_bank, w->reload_sound[w->load_event]);
         inventory_reload();
         player.state = ST_AIM;
         return;
     }
     for (int k = 0; k < 3; k++)
         if (w->reload_key[k] && player.key == w->reload_key[k]) {
-            leon_sound(weapon_bank, w->reload_sound[k], 127);
+            leon_sound(weapon_bank, w->reload_sound[k]);
             if (k == 0 && drops_magazine(w->item))
                 drop_magazine();
             if (k == w->load_event)
@@ -8068,13 +8204,13 @@ void game_scene_rocket(int step, int16_t dir)
     rocket.z = p[2];
     rocket.shown_speed = step == 2 ? 300 : ROCKET_SPEED; // effect 0x27 sub 2: -30, 300, 0
     roomfx_spawn_handle(ROCKET_FX, step == 2 ? 0x27 : 2, step == 2 ? 0x0A : 0x0D, p[0], p[1], p[2], 0x1000 / 64, dir / 8);
-    leon_sound(weapon_bank, 0, 127);
+    leon_sound(weapon_bank, 0);
 }
 
 void game_scene_blast(void) // sounds 0x10a, 0x20f
 {
-    leon_sound(weapon_bank, 0x0A, 127);
-    leon_sound(room_bank, 0x0F, 127);
+    leon_sound(weapon_bank, 0x0A);
+    leon_sound(room_bank, 0x0F);
 }
 
 static void rocket_tick(void)
@@ -8127,7 +8263,7 @@ static void fire(void)
     if (w->item == GATLING) {
         player.anim = PLW_FIRST + PLW_SPIN_UP;
         player.auto_stop = 0;
-        leon_sound(weapon_bank, 0x0B, 127);
+        leon_sound(weapon_bank, 0x0B);
         return;
     }
     if (is_auto(w->item)) { // continuous: auto_fire_tick does the rest
@@ -8139,7 +8275,7 @@ static void fire(void)
     if (w->item != 0x01)
         take_round(slot);
     player.anim = PLW_FIRST + plw_fire[player.aim_posture];
-    leon_sound(weapon_bank, 0, 127);
+    leon_sound(weapon_bank, 0);
     if (w->item != 0x11 && w->item != 0x01) // the rocket hits when it gets there (rocket_tick), the knife by knife_tick
         enemy_hit(player.x, player.y, player.z, player.dir, w->range, w->item, w->damage, player.aim_posture);
 }
@@ -8171,7 +8307,7 @@ static void auto_fire_tick(const Weapon *w)
         player.anim = PLW_FIRST + auto_fire[player.aim_posture];
         player.key = 0;
         if (w->item == 0x10)
-            leon_sound(weapon_bank, 0x0D, 127);
+            leon_sound(weapon_bank, 0x0D);
     } else {
         player.key = (player.key + 1) % a->count;
     }
@@ -8193,7 +8329,7 @@ static void auto_fire_tick(const Weapon *w)
             const int32_t muzzle[3] = { 70, 1000, -60 };
             roomfx_spawn_owned(1, 0x01, 0x80 | HAND_BONE, 0, muzzle, GUN_FX(0x10), 0);
             roomfx_spawn_owned(3, 0x0C, 0x80 | HAND_BONE, 0, muzzle, GUN_FX(0x10), 0);
-            leon_sound(weapon_bank, 0, 127);
+            leon_sound(weapon_bank, 0);
         }
         if (k % 6 == 1) { // a casing
             const int32_t port[3] = { 170, 280, 80 };
@@ -8206,9 +8342,9 @@ static void auto_fire_tick(const Weapon *w)
             roomfx_spawn_owned(3, 0x1D, 0x80 | HAND_BONE, 0, nozzle, GUN_FX(0x12), player.dir / 8); // along the barrel
         }
         if (k == 1)
-            leon_sound(weapon_bank, 0, 127);
+            leon_sound(weapon_bank, 0);
         if (k == 11)
-            leon_sound(weapon_bank, 0x0B, 127);
+            leon_sound(weapon_bank, 0x0B);
     }
 }
 
@@ -8236,7 +8372,7 @@ static void gatling_tick(const Weapon *w)
         player.anim = down;
         player.key = 0;
         player.auto_stop = 1;
-        leon_sound(weapon_bank, 0x0C, 127);
+        leon_sound(weapon_bank, 0x0C);
         return;
     }
     player.key = (player.key + 1) % leon.anims[loop].count;
@@ -8248,7 +8384,7 @@ static void gatling_tick(const Weapon *w)
         const int32_t muzzle[3] = { -200, 1230, 0 };
         roomfx_spawn_owned(1, 0x00, 0x80 | HAND_BONE, 0, muzzle, GUN_FX(0x10), 0);
         roomfx_spawn_owned(3, 0x0C, 0x80 | HAND_BONE, 0, muzzle, GUN_FX(0x0A), 0);
-        leon_sound(weapon_bank, 0, 127);
+        leon_sound(weapon_bank, 0);
     }
     if (player.key % 6 == 1) {
         const int32_t smoke[3] = { -200, 400, 0 }, port[3] = { -200, 130, 20 };
@@ -8274,7 +8410,7 @@ static void burst_tick(const Weapon *w)
     }
     take_round(slot);
     player.shot = 1;
-    leon_sound(weapon_bank, 0, 127);
+    leon_sound(weapon_bank, 0);
     enemy_hit(player.x, player.y, player.z, player.dir, w->range, w->item, w->damage, player.aim_posture);
 }
 
@@ -8291,7 +8427,7 @@ static void knife_tick(void)
     p[1] += 200;
     if (enemy_hit_box(p, player.dir, box, 0x01, HIT_HEIGHT | (player.aim_posture == AIM_DOWN ? HIT_LEVEL : 0),
                       player.aim_posture) >= 0)
-        leon_sound(weapon_bank, 6, 127);
+        leon_sound(weapon_bank, 6);
 }
 
 // One of the flamethrower's flames (0x80022b0c), every tick: whoever is in a box behind its point
@@ -8310,7 +8446,7 @@ static int update_aim(uint32_t held, uint32_t down)
         return 1; // the reload plays to its end (phase 4 checks no buttons)
     if (!w || (!(held & KEY_R) && !(player.state == ST_FIRE && player.key <= w->lower_key))) {
         if (player.state == ST_FIRE && w && w->item == GATLING)
-            leon_sound(weapon_bank, 0x0C, 127);
+            leon_sound(weapon_bank, 0x0C);
         if (player.state == ST_AIM || player.state == ST_FIRE)
             player.state = ST_IDLE;
         return 0;
@@ -8365,7 +8501,7 @@ static int update_aim(uint32_t held, uint32_t down)
         else if (inventory_spare_ammo())
             start_reload();
         else
-            leon_sound(weapon_bank, SND_EMPTY, 127);
+            leon_sound(weapon_bank, SND_EMPTY);
     }
     return 1;
 }
@@ -8437,12 +8573,33 @@ static void special_root_motion(int k0, int k1, int with_y)
         player.y += f1->speed[1] - f0->speed[1];
 }
 
+static void fall_tick(void)
+{
+    int object;
+    int32_t ground = fall_ground(player.y, &object);
+    player.y += player.fall_speed * 30;
+    player.fall_speed++;
+    if (player.y > ground - 300) {
+        player.y = ground;
+        player.on_object = object;
+        player.state = ST_LAND;
+        set_special_anim(RBJ_LAND);
+        player.key = 4;
+        leon_step(room_bank, floor_sound());
+    } else { // 0x80033224, on the floor he is falling through
+        push_out(&player.x, &player.z, 1 << 24, 1 << 24, PLAYER_RADIUS, player.y / FLOOR_HEIGHT * FLOOR_HEIGHT,
+                 BOX_PLAYER);
+    }
+    check_camera_switch();
+}
+
 // Special moves, one keyframe per game tick like the PS1.
 // Climbing (state 8): RBJ climb animation; at frame 29 its root motion moves
 // Leon 1000 forward and one level (1800) up onto the box.
-// Jumping down (state 9): RBJ jump until frame 14 (1000 forward), then the
-// fall pose while y += speed * 30 with speed starting at 5 and rising by one
-// per tick, until the floor one level lower; then the landing animation.
+// Jumping down (state 9, pl_move_09 0x8003ba78): RBJ jump up to frame 14, then 1000 forward
+// and 550 down at once (the fall pose is drawn that much higher) and y += speed * 30 with speed
+// starting at 5 and rising by one per tick, until he is less than 300 above what is under him,
+// asked anew every tick; the boxes push him out meanwhile. The landing starts on key 4.
 static void special_move_tick(void)
 {
     const ModelAnim *a = &player.set->anims[player.anim];
@@ -8463,28 +8620,27 @@ static void special_move_tick(void)
         if (last || player.key >= JUMP_FALL_KEY) {
             player.state = ST_FALL;
             player.fall_speed = 5;
+            step_forward(1000);
+            player.y += 550;
             set_special_anim(RBJ_FALL);
+            fall_tick();
             break;
         }
         player.key++;
         special_root_motion(prev, player.key, 0);
         break;
     case ST_FALL:
-        player.y += player.fall_speed * 30;
-        player.fall_speed++;
-        if (player.y >= player.ground) {
-            player.y = player.ground;
-            player.state = ST_LAND;
-            set_special_anim(RBJ_LAND);
-            leon_sound(room_bank, floor_sound() + 1, 100); // landing step
-        }
-        check_camera_switch();
+        if (!last)
+            player.key++;
+        fall_tick();
         break;
     case ST_LAND:
         if (last) {
             player.state = ST_IDLE;
             set_anim(ANIM_IDLE);
         } else {
+            if (player.key == 6)
+                leon_step(room_bank, floor_sound() + 1); // the other foot
             player.key++;
         }
         break;
@@ -8544,7 +8700,6 @@ static void try_special_move(uint32_t pressed)
         return; // this room has no climb animations
     const RoomBox *b = box_in_front(SHAPE_CLIMB_UP);
     int crate = b ? -1 : object_to_climb();
-    int32_t ground;
     if (crate >= 0) { // FUN_80035148: onto a crate (0x800c79d8 = the object)
         player.dir = ((player.dir + 4096) & ~8191) & 32767;
         player.state = ST_CLIMB;
@@ -8552,11 +8707,10 @@ static void try_special_move(uint32_t pressed)
         player.on_object = crate;
         set_special_anim(RBJ_CLIMB);
     } else if (!b && player.on_object >= 0) { // ... and down from it, where there is room
-        if (crate_jump(&ground)) {
+        if (crate_jump()) {
             player.dir = ((player.dir + 4096) & ~8191) & 32767;
             player.state = ST_JUMP;
             player.slope = -1;
-            player.ground = ground;
             player.on_object = -1;
             set_special_anim(RBJ_JUMP);
         }
@@ -8576,7 +8730,6 @@ static void try_special_move(uint32_t pressed)
     } else if (box_in_front(SHAPE_JUMP_DOWN)) {
         player.state = ST_JUMP;
         player.slope = -1;
-        player.ground = player.y + LEVEL_HEIGHT;
         set_special_anim(RBJ_JUMP);
     }
 }
@@ -8595,7 +8748,7 @@ static void update_player_tick(void)
 {
     PlayerState st = player.state;
     if (magazine_ticks && !--magazine_ticks)
-        leon_sound(weapon_bank, SND_MAGAZINE, 127);
+        leon_sound(weapon_bank, SND_MAGAZINE);
     if (st == ST_DEAD && player.set == &leon) { // killed outside a grab: falls
         if (player.key + 1 < leon.anims[player.anim].count)
             player.key++;
@@ -8648,7 +8801,7 @@ static void update_player_tick(void)
                     rocket_launch();
                 // EDD flag 0x100000 on the fire move: the pump
                 if (w->pump_key[player.aim_posture] && player.key == w->pump_key[player.aim_posture])
-                    leon_sound(weapon_bank, w->pump_sound, 127);
+                    leon_sound(weapon_bank, w->pump_sound);
             }
         }
         else if (st == ST_AIM)
@@ -8672,9 +8825,9 @@ static void update_player_tick(void)
     uint16_t entry = leon.anim_pool[a->first + player.key];
     if (st != ST_IDLE && (entry & ANIM_FLAG_STEP)) {
         if (player.type == PLAYER_TOFU) // whatever the floor, from his own voices (0x8005797c)
-            leon_sound(voice_bank, 11 + (st == ST_RUN ? 1 : 0), 100);
+            leon_step(voice_bank, 11 + (st == ST_RUN ? 1 : 0));
         else
-            leon_sound(room_bank, floor_sound() + (st == ST_RUN ? 1 : 0), 100);
+            leon_step(room_bank, floor_sound() + (st == ST_RUN ? 1 : 0));
         // a splash where the water is above his feet (pl_move_01_walk 0x80039cf0:
         // the room's effect 0x1a at each foot, the surface less than 300 above it)
         if (player.water && player.water < player.y + 300)

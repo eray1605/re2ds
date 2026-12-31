@@ -15,7 +15,7 @@ void setup_camera(const int32_t from[3], const int32_t to[3], int screen) { (voi
 static int sounds[4];
 void *sound_bank_load(const char *path) { (void)path; return (void *)1; }
 void sound_bank_free(void *bank) { (void)bank; }
-int sound_play(const void *bank, int note, int volume, int pan) { (void)bank; (void)volume; (void)pan; printf("  sound %d\n", note); sounds[note & 3]++; return 0; }
+int sound_play_flat(const void *bank, int note) { (void)bank; printf("  sound %d\n", note); sounds[note & 3]++; return 0; }
 
 void *asset_load(const char *path, uint32_t *size_out)
 {

@@ -30,8 +30,8 @@ void roomfx_set_pos(int handle, int32_t x, int32_t y, int32_t z);
 // Its first floor contact calls game_casing_sound(sound).
 void roomfx_throw(int id, int first, int row, int32_t x, int32_t y, int32_t z, int32_t vx, int32_t vy, int32_t vz,
                   int32_t floor_y, int scale, int sound);
-// main.c: a thrown sprite (casing) hits the floor: weapon bank sound
-void game_casing_sound(int sound);
+// main.c: a thrown sprite (casing) hits the floor or a wall there: weapon bank sound
+void game_casing_sound(int sound, int32_t x, int32_t y, int32_t z);
 // room collision (main.c): a casing turns round at a wall
 int game_blocked(int32_t from_x, int32_t from_z, int32_t x, int32_t z, int32_t y);
 void roomfx_kill(int id, int type, int kind, int index); // sce_espr_kill: this owner's

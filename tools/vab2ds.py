@@ -37,7 +37,7 @@ import os
 import struct
 import sys
 
-SOUND_MAGIC = 0x31534252  # "RBS1"
+SOUND_MAGIC = 0x32534252  # "RBS2"
 FORMAT_8BIT = 1
 
 
@@ -172,18 +172,24 @@ def write_bank(tone, ps, vags, picks, dst, sixteen=False):
             layers = [(samples, rate, t["vol"])]
             layers += [(decode_vag(vags.get(m["vag"], b"")), tone_rate(m, m["lo"]), m["vol"]) for m in more]
             samples = mix_layers(layers, rate)
+        # The tone's volume (0x8007ebf8: vol x the tone's / 127, not squared as for the music).
+        # FUN_80057e3c gives a sound without a place the tone's volume as its vol: it counts twice.
+        # Layers have theirs in the mix already.
+        placed = 127 if more else min(t["vol"], 127)
+        flat = (placed * t["vol"] + 63) // 127
         samples += [0] * (-len(samples) % 4)  # whole words
-        entries.append((t["lo"], t["hi"], min(rate, 65535), len(pcm), len(samples) * (2 if sixteen else 1)))
+        entries.append((t["lo"], t["hi"], min(rate, 65535), len(pcm), len(samples) * (2 if sixteen else 1),
+                        placed, min(flat, 127)))
         pcm += struct.pack(f"<{len(samples)}h", *samples) if sixteen else to_8bit(samples)
     head = struct.pack("<IHH", SOUND_MAGIC, len(entries), 0 if sixteen else FORMAT_8BIT)
-    table = b"".join(struct.pack("<BBHII", lo, hi, rate, 0, size) for lo, hi, rate, _, size in entries)
+    table = b"".join(struct.pack("<BBHIIBBxx", lo, hi, rate, 0, size, v, flat) for lo, hi, rate, _, size, v, flat in entries)
     data_start = len(head) + len(table)
-    table = b"".join(struct.pack("<BBHII", lo, hi, rate, data_start + off, size)
-                     for lo, hi, rate, off, size in entries)
+    table = b"".join(struct.pack("<BBHIIBBxx", lo, hi, rate, data_start + off, size, v, flat)
+                     for lo, hi, rate, off, size, v, flat in entries)
     with open(dst, "wb") as f:
         f.write(head + table + pcm)
-    print(f"{dst}: " + ", ".join(f"notes {lo}-{hi}: {size} samples @ {rate} Hz"
-                                 for lo, hi, rate, _, size in entries))
+    print(f"{dst}: " + ", ".join(f"notes {lo}-{hi}: {size} samples @ {rate} Hz, volume {v}"
+                                 for lo, hi, rate, _, size, v, _ in entries))
 
 
 if __name__ == "__main__":
