@@ -106,7 +106,7 @@ for p in 0a 0e; do # one skin for all its weapons
     mv "build/ds/model/pl${p}_w00_skin.bin" "build/ds/model/pl${p}_skin.bin"
     rm -f build/ds/model/pl${p}_w??_skin.bin
 done
-for p in 0C 0D 0E; do
+for p in 0C 0D 0E 11; do # 11: the title screen's (the announcer, the menu's clicks)
     python3 -I tools/vab2ds.py "$DISC/COMMON/SOUND/CORE$p.EDH" build/ds/sound/core$(echo $p | tr 'A-Z' 'a-z').bin \
         --vb "$DISC/COMMON/SOUND/CORE$p.VB" > /dev/null
 done

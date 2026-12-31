@@ -654,6 +654,11 @@ so it counts twice. `vab2ds.py` writes both into the bank (`SoundEntry.volume`, 
 
 ## 4. Room objects (items lying around, gates)
 
+**Texture memory.** The objects of a room get 104 KB; eleven rooms have more (111, 112, 202, 21A, 21B, 301,
+401, 403, 408, 603, 615; 112: 180 KB), and what did not fit was not drawn (112's fourth shelf, and the shelves
+in the picture of its puzzle). `plan_object_textures` (main.c) lets the largest textures go at half the
+width and height until the placed ones fit, an item's last; `halved` keeps the palette.
+
 - RDT header byte 2 = model count; section 10 = (TIM offset, MD1 offset) per model. The TIM
   is 8 bpp and shared; each face's CLUT field picks the palette row.
 - `obj_model_set` (`0x2d`, 38 bytes): ins[1] = model (255 = none), position at +14, rotation at
@@ -1015,6 +1020,12 @@ map has no item marks anyway. Not certain: the size of the crumbs is the PS1's, 
 
 ### The title's menu and the options (TITLE.BIN, CONFIG.BIN; observed December 2026)
 
+The title has its own sound bank, `CORE11` (numbers as in bank 4: 4 the cursor, 5 back, 6 select; 0
+the announcer, "Resident Evil 2", 4.2 s): the player's voice bank is only loaded with a room. LOAD GAME
+and the choice of the scenario end the title with the announcer, a white flash and a slow fade to black
+(`0x801909b4`, `0x80191b98`); on the DS a button skips it (`title_leave`, main.c). In the menus' code
+5 and 6 had been swapped, by ear, everywhere.
+
 The title's lines are LOAD GAME, NEW GAME, OPTION (`0x80190b80`). OPTION runs CONFIG.BIN
 (sub-program 3, `0x801bf218`); in play SELECT does (`0x80025058`). Its pages: BUTTON CONFIG. (TYPE A,
 B, C: `0x800cc2ae`), SOUND (STEREO / MONAURAL `0x800c6221`, BGM.VOL `0x800e050c` and SE.VOL
@@ -1119,6 +1130,11 @@ that zombie in). An enemy is drawn only while it stands in the view area of the 
 between the camera and it and between Leon and it (`camera_occluded`; many cameras look
 through outer walls), never behind a box the room script switches (`sca_id_set`: windows,
 gates).
+
+**Ledges that are off.** A box to climb up (shape 9) or jump down from (10) counts only with flag
+`0x8000`, like every other box: 112's edge on the gallery and 509's box 11 begin without it, and
+`sca_id_set` switches them and 306's box 11. Not asked for, A on the gallery of 112 let Leon jump down before the floor broke: no
+sound, no planks, and the scene still waited (`box_in_front`, main.c).
 
 **Jumping down** (`pl_move_09`, `0x8003ba78`; a box of shape 10 before Leon, or off a crate): the
 room's move 7 up to key 14, then at once 1000 forward and 550 down (`0x8003bb50`; move 8, the fall, is
