@@ -17,7 +17,7 @@ table at 0x80092838 in the executable (19 entries) with VOICE00.XAS; those
 are written as c_<nn>.bin.
 
 Usage: python3 -I xa2ds.py STAGE1.BIN VOICE01.XAS.raw2352 stage out_dir
-       python3 -I xa2ds.py --common SLES_009.72 VOICE00.XAS.raw2352 out_dir
+       python3 -I xa2ds.py --common SLES_009.72 VOICE00.XAS.raw2352 out_dir [--claire]
        (the .XAS as raw 2352-byte sectors, with the XA subheaders)
 """
 import os
@@ -27,6 +27,8 @@ import sys
 STAGE_BASE = 0x8011A000
 EXE_BASE = 0x80010000 - 0x800   # the PS-X EXE header is 2 KB
 COMMON_TABLE, COMMON_COUNT = 0x80092838, 19
+# disc 2 has two clips more and begins 12 bytes earlier (0x800927C4 there, 0x8009282C as exe_disc2.py moves it)
+COMMON_TABLE_CLAIRE, COMMON_COUNT_CLAIRE = 0x8009282C, 21
 SECTOR = 2352
 MAGIC = 0x31435652  # "RVC1"
 PEAK = 30000      # normalised clip peak
@@ -141,7 +143,8 @@ def main():
         exe = open(sys.argv[2], "rb").read()
         xa = open(sys.argv[3], "rb").read()
         out_dir, prefix = sys.argv[4], "c"
-        table = [struct.unpack_from("<3H", exe, COMMON_TABLE - EXE_BASE + 6 * i) for i in range(COMMON_COUNT)]
+        at, count = (COMMON_TABLE_CLAIRE, COMMON_COUNT_CLAIRE) if "--claire" in sys.argv else (COMMON_TABLE, COMMON_COUNT)
+        table = [struct.unpack_from("<3H", exe, at - EXE_BASE + 6 * i) for i in range(count)]
     else:
         stage_bin = open(sys.argv[1], "rb").read()
         xa = open(sys.argv[2], "rb").read()
