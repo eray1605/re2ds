@@ -945,6 +945,15 @@ hit routine `0x80101f84` (types by `FUN_80101e40`), death routine `0x80102bf8`.
   `FUN_8003cf38(60)` (30 once it is hurt, `obj+0x218` bit `0x20`, set by a hit below 25000
   HP); blood on him (`0x80103c04`, effect `0x12000`, four ticks); the lunge waits 70 ticks
   again (`obj+0x238`). Mode 4 (it has him) clears the bend.
+- **Its body:** the three cylinders of the table in section 19 (600 at 3000 ahead, 1450 at 450, 950 at
+  1900). Nobody moves it (status 4), so Leon is put out of them, alive or dead (`alligator_push`),
+  and his collision bits (`0x800c7802`, `FUN_8003316c`) are what "touched" above asks for
+  (`alligator_touches`: within 100 of one). After its end in scenario B the
+  middle one is a cylinder of 5500, 4800 to its side (`0x80102ad4`): one half of the channel is shut, the
+  other (z -2700 to -1150) is free. Under water it is in nobody's way.
+- **Blending:** each move has its own (third argument of `FUN_80019c2c`): crawl 32, lunge 4 (7 in the
+  escape), first half of the turn 16, flinch 3, all others none (`blend_ticks`). Anim 7 starts with
+  its root turned by 90°: eased in, it stood across the channel for a moment.
 - **DS:** all of it (`alligator_*`, enemy.c; `game_object_hang`, `game_slow_motion`,
   `game_player_unseen`, main.c). At its steps the picture trembles (`0x801003f0`) and the moves' keys
   play their own sounds (`FUN_800159c8`; `alligator_keys`). The cylinder's polygons fly apart while it is

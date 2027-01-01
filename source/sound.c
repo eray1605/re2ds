@@ -35,6 +35,14 @@ void *sound_bank_load(const char *path)
 // enemies still moaning behind the door) would let it run on into the next file's bytes
 static struct { const void *bank; u64 end; } fx_from[16];
 
+int sound_bank_plays(const void *bank)
+{
+    for (int ch = 0; bank && ch < 16; ch++)
+        if (fx_from[ch].bank == bank && tickGetCount() < fx_from[ch].end)
+            return 1;
+    return 0;
+}
+
 void sound_bank_free(void *bank)
 {
     for (int ch = 0; bank && ch < 16; ch++)

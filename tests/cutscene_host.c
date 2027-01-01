@@ -38,7 +38,7 @@ static struct {
 static PlcBody body(void)
 {
     PlcBody b = { .x = pl.x, .z = pl.z, .dir = pl.dir, .set = pl.set, .anim = pl.anim, .key = pl.key,
-                  .room_set = rbj.data ? &rbj : NULL, .own_set = &leon, .own_first = PLW_FIRST, .own_first2 = PLW_FIRST,
+                  .room_set = rbj.data ? &rbj : NULL, .own_set = &leon, .own_first = 0, .own_first2 = PLW_FIRST,
                   .walk_anim = PLW_FIRST, .idle_anim = PLW_FIRST + 2, .table = 16 };
     return b;
 }

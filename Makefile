@@ -66,7 +66,8 @@ CFLAGS   += -DROOMTEST
 endif
 CXXFLAGS := $(CFLAGS) -fno-rtti -fno-exceptions
 ASFLAGS  := -g $(ARCH)
-LDFLAGS   = -specs=ds_arm9.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map) -Wl,--gc-sections
+LDFLAGS   = -specs=ds_arm9.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map) -Wl,--gc-sections \
+             -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free # source/smallmem.c
 
 LIBS    := -lfilesystem -lfat -lnds9 -lm
 LIBDIRS := $(LIBNDS) $(PORTLIBS)
