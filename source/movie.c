@@ -4,7 +4,9 @@
 // first of a group is a whole LZ77 packed 8 bpp image (a key frame), the
 // others only the 8 x 8 tiles that changed (a mask of the tiles, then their
 // pixels), so every frame is unpacked in order onto the last one. "RMV1" /
-// "RMV2": each frame whole with its own palette. The picture is built in RAM
+// "RMV2": each frame whole with its own palette. "RMV4": "RMV3" with the pictures that the movie of the
+// other disc has too left in that one's file (Claire's: the base is Leon's): a list of spans says which
+// file goes on where, each with a key frame. The picture is built in RAM
 // and copied to the BG3 bitmap (VRAM E) in the vblank.
 // Sound: one block of 8-bit ("RMV2"; "RMV1": 16-bit) mono PCM after the frames, streamed into a ring
 // buffer the ARM7 loops over. The ARM7's position is not visible here, so
@@ -29,6 +31,7 @@
 #define MOVIE_MAGIC 0x31564D52  // "RMV1": 16-bit sound
 #define MOVIE_MAGIC8 0x32564D52 // "RMV2": 8-bit sound (half the size)
 #define MOVIE_MAGIC3 0x33564D52 // "RMV3": key frames and tile deltas, 8-bit sound
+#define MOVIE_MAGIC4 0x34564D52 // "RMV4": the same, some of them in another movie's file
 #define KEY_FRAME 0x80000000
 #define TILES (256 / 8 * 128 / 8)
 #define DELTA_MAX (TILES / 8 + 256 * 128) // a delta frame unpacked: the mask, at most every tile
@@ -42,6 +45,16 @@ typedef struct {
     uint16_t width, height, fps, frames;
     uint32_t rate, audio_offset, audio_samples, max_lz;
 } MovieHeader;
+
+typedef struct {
+    char base[12];              // the other movie's name
+    uint16_t spans, flags;      // flags 1: the sound is that one's too
+} MovieShared;
+
+typedef struct {
+    uint32_t offset;
+    uint16_t frames, in_base;
+} MovieSpan;
 
 static uint8_t picture[256 * 128] __attribute__((aligned(32)));
 static uint16_t palette[256];
@@ -76,17 +89,38 @@ int movie_play(const char *name)
     char path[48];
     snprintf(path, sizeof(path), "nitro:/movie/%s.bin", name);
     FILE *fv = asset_open(path), *fa = asset_open(path);
+    FILE *fb = NULL; // RMV4: the other movie
     MovieHeader h;
-    if (!fv || !fa || fread(&h, sizeof(h), 1, fv) != 1 ||
-        (h.magic != MOVIE_MAGIC && h.magic != MOVIE_MAGIC8 && h.magic != MOVIE_MAGIC3) || h.width != 256 ||
-        h.height > 128 || !h.fps) {
+    MovieShared shared = { "", 0, 0 };
+    MovieSpan *spans = NULL;
+    int bad = !fv || !fa || fread(&h, sizeof(h), 1, fv) != 1 ||
+              (h.magic != MOVIE_MAGIC && h.magic != MOVIE_MAGIC8 && h.magic != MOVIE_MAGIC3 && h.magic != MOVIE_MAGIC4) ||
+              h.width != 256 || h.height > 128 || !h.fps;
+    if (!bad && h.magic == MOVIE_MAGIC4) {
+        bad = fread(&shared, sizeof(shared), 1, fv) != 1 || !shared.spans ||
+              !(spans = malloc(shared.spans * sizeof(MovieSpan))) ||
+              fread(spans, sizeof(MovieSpan), shared.spans, fv) != shared.spans;
+        if (!bad) {
+            snprintf(path, sizeof(path), "nitro:/movie/%.11s.bin", shared.base);
+            fb = fopen(path, "rb"); // Leon's, not hers of that name (asset_open)
+            bad = !fb;
+        }
+        if (!bad && (shared.flags & 1)) {
+            fclose(fa);
+            fa = fopen(path, "rb");
+            bad = !fa;
+        }
+    }
+    if (bad) {
         if (fv) fclose(fv);
         if (fa) fclose(fa);
+        if (fb) fclose(fb);
+        free(spans);
         return 1;
     }
     uint8_t *lz = malloc(h.max_lz);
     // the sound ring and the delta buffer only while a movie plays (RAM is short)
-    int deltas = h.magic == MOVIE_MAGIC3;
+    int deltas = h.magic == MOVIE_MAGIC3 || h.magic == MOVIE_MAGIC4;
     int bps = h.magic == MOVIE_MAGIC ? 2 : 1; // bytes per sample
     uint8_t *ring = memalign(32, RING * bps);
     uint8_t *delta = deltas ? memalign(32, DELTA_MAX) : NULL;
@@ -94,8 +128,10 @@ int movie_play(const char *name)
         free(lz);
         free(ring);
         free(delta);
+        free(spans);
         fclose(fv);
         fclose(fa);
+        if (fb) fclose(fb);
         return 1;
     }
     fseek(fa, h.audio_offset, SEEK_SET);
@@ -115,6 +151,8 @@ int movie_play(const char *name)
     memset(ring, 0, RING * bps);
     int channel = -1;
     int skipped = 0, shown = -1, decoded = -1;
+    int span = 0, span_left = 0; // RMV4: the next span, frames left of this one
+    FILE *from = fv;
     for (int first = 1;; first = 0) {
         // the time since the sound started; samples it has reached by now
         uint32_t t = first ? 0 : clock_ticks();
@@ -148,13 +186,19 @@ int movie_play(const char *name)
             break;
         while (decoded < due) {
             uint32_t size;
-            if (fread(&size, 4, 1, fv) != 1) {
+            if (spans && !span_left && span < shared.spans) {
+                from = spans[span].in_base ? fb : fv;
+                fseek(from, spans[span].offset, SEEK_SET);
+                span_left = spans[span++].frames;
+            }
+            span_left--;
+            if (fread(&size, 4, 1, from) != 1) {
                 due = h.frames;
                 break;
             }
             int key = !deltas || (size & KEY_FRAME);
             size &= ~KEY_FRAME;
-            if (size > h.max_lz || (key && fread(palette, 2, 256, fv) != 256) || fread(lz, 1, size, fv) != size) {
+            if (size > h.max_lz || (key && fread(palette, 2, 256, from) != 256) || fread(lz, 1, size, from) != size) {
                 due = h.frames;
                 break;
             }
@@ -198,8 +242,10 @@ int movie_play(const char *name)
     free(lz);
     free(ring);
     free(delta);
+    free(spans);
     fclose(fv);
     fclose(fa);
+    if (fb) fclose(fb);
     swiWaitForVBlank();
     clear_screen();
     if (subs) {

@@ -64,7 +64,10 @@ EXTRA_MESHES = {0x3A}
 # The zombies (0x10-0x1F): mesh 15 is an arm shot off (0x80105264), 16 the chest without head
 # and arms (0x80108f00). They only get display lists, no bones (that would lengthen every frame).
 # Birkin's first form (0x30): mesh 16 is his hand without the pipe (0x80100434 swaps it in).
-EXTRA_LISTS = [*range(0x10, 0x20), 0x30]
+# The people (inits 0x80059294, 0x8005923c, 0x800595dc, 0x800596d8): mesh 15 is the right hand with a
+# gun in it (status 0x800), of Sherry (0x45, 0x4F) her pendant; Ada's 16 hangs at her hip. Marvin (0x4A):
+# 15, 17-22 are parts as a zombie's, 23 the hand with the gun (enemy.c, turn_mesh).
+EXTRA_LISTS = [*range(0x10, 0x20), 0x30, 0x41, 0x42, 0x43, 0x45, 0x47, 0x49, 0x4A, 0x4F]
 # The last Birkin's parts past its skeleton of two, as its init sets them (0x801003cc): parent, place.
 # Part 2 is the head.
 EXTRA_PARTS = {0x36: [(0, 1800, 4500, 0), (0, 800, 500, 0), (2, 1698, -1398, 0), (2, 1432, -2691, 1023),

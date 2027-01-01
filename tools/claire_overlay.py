@@ -9,6 +9,7 @@ import collections
 import os
 import re
 import shutil
+import struct
 import sys
 
 PER_GAME = re.compile(r"(room/room\w+|mask/room\w+|sound/room\w+|voice/\w+)\.bin")
@@ -19,7 +20,8 @@ def files(root):
 
 
 def add_movie_lines(claire, leon):
-    """Her subtitles, and Leon's for the movies that are only on his disc's side of the ROM."""
+    """Her subtitles, and Leon's for the movies that are only on his disc's side of the ROM or whose
+    sound is in one of his files ("RMV4", tools/str2ds.py)."""
     paths = [os.path.join(d, "subs", "subs.txt") for d in (claire, leon)]
     if not all(os.path.exists(p) for p in paths):
         return
@@ -27,6 +29,12 @@ def add_movie_lines(claire, leon):
     for key, block in his.items():
         if key not in hers and not re.match(r"(s\d|c)_\d", key) and not os.path.exists(os.path.join(claire, "movie", key + ".bin")):
             hers[key] = block
+    for name in sorted(os.listdir(os.path.join(claire, "movie"))):
+        with open(os.path.join(claire, "movie", name), "rb") as f:
+            magic, base, _, flags = struct.unpack("<I24x12sHH", f.read(44))
+        base, key = base.rstrip(b"\0").decode("ascii", "replace"), os.path.splitext(name)[0]
+        if magic == 0x34564D52 and flags & 1 and base in his:
+            hers[key] = "\n".join([key] + his[base].split("\n")[1:])
     open(paths[0], "w").write("".join("@" + b.rstrip("\n") + "\n" for b in hers.values()))
 
 
