@@ -51,7 +51,7 @@ done
 for s in 1 2 3 4 5 6 7; do
     python3 -I tools/xa2ds.py "$DISC/COMMON/BIN/STAGE$s.BIN" "$DISC/PL1/VOICE/VOICE1$s.XAS.raw2352" $s $OUT/voice > /dev/null
 done
-python3 -I tools/xa2ds.py --common $EXE "$DISC/PL1/VOICE/VOICE10.XAS.raw2352" $OUT/voice > /dev/null
+python3 -I tools/xa2ds.py --common $EXE "$DISC/PL1/VOICE/VOICE10.XAS.raw2352" $OUT/voice --claire > /dev/null
 
 # the movies, under the names of Leon's. Most share pictures with one of his - her second ending with his
 # first one and the other way round -, which are not stored again: hers, name, fps, his, its name

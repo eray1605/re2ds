@@ -591,7 +591,9 @@ Blue Card Key, item `0x35`, sets flag 4:`0x46`), 1 the fingerprint check (`0x800
   (19 entries, 13 used). Entries: u16 channel, u16 start, u16 length (sectors of that channel).
 - Audio: `PL0/VOICE/VOICE0<s>.XAS` (stage s; `VOICE00` = common), 16 channels interleaved
   (file sector = block * 16 + channel), XA ADPCM 37.8 kHz mono. `tools/xa2ds.py`.
-- When Leon dies (HP < 0 sets `0x800c77b4` bit 4), the death sequence plays common clip 0.
+- When Leon dies (HP < 0 sets `0x800c77b4` bit 4), the death sequence plays common clip 0, on both discs
+  (`0x80190268`). Claire's common table has two entries more and begins at `0x800927c4` of her program, 12
+  bytes before the place the other tables' shift gives; read from there, clip 0 is her scream.
 - DS: `voice_stop` kills the clip's channel only while the clip still plays (`tickGetCount`
   against its end, a frame early). It used to kill it two frames after the end, when the DS
   had often given the channel to a new music note.
