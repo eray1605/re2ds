@@ -370,6 +370,9 @@ static Preload preloads[2];
 
 static void preload_file(const char *path)
 {
+    for (int i = 0; i < 2; i++) // music_room_files was here before
+        if (preloads[i].data && !strcmp(preloads[i].path, path))
+            return;
     for (int i = 0; i < 2; i++)
         if (!preloads[i].data) {
             snprintf(preloads[i].path, sizeof(preloads[i].path), "%s", path);
@@ -905,9 +908,12 @@ static uint8_t *table_pairs(int *bytes)
 void music_table_reset(int which)
 {
     scale = 100; // a new game: full volume
-    asset_free(table);
-    table = NULL;
     int bytes;
+    uint32_t size = 0;
+    uint8_t *again = table ? asset_load("nitro:/music/bgm_table.bin", &size) : NULL;
+    if (again && size == table_size) // stays where it is: it lay in the rooms' memory otherwise
+        memcpy(table, again, size);
+    asset_free(again);
     uint8_t *pairs = table_pairs(&bytes);
     if (pairs && which && pairs + (which + 1) * bytes <= table + table_size)
         memcpy(pairs, pairs + which * bytes, bytes);
@@ -1146,11 +1152,15 @@ void music_reverb_forget(const void *bank)
             effects[i].bank = NULL;
     MUSIC_UNLOCK();
 }
-void music_room(int stage, int room)
+void music_room_files(int stage, int room)
 {
     int entry, sub_entry;
     if (room_entry(stage, room, &entry, &sub_entry))
         music_preload(entry, sub_entry);
+}
+void music_room(int stage, int room)
+{
+    music_room_files(stage, room);
     MUSIC_LOCK();
     music_room_unlocked(stage, room);
     MUSIC_UNLOCK();

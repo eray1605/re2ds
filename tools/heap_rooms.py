@@ -210,7 +210,8 @@ class Game:
     def boot(self):
         h = self.h
         # FAT and NitroFS: the card's cache and the three file buffers (SD_HANDLES x SD_BUFFER); the C
-        # library's own, libnds' lists of textures: not counted block by block
+        # library's own: not counted block by block. libnds' entries for the textures have a place of
+        # their own (source/smallmem.c), outside the heap
         h.alloc("system", 48 * 1024 + 24 * 1024)
         h.alloc("leon", size("model/%s_w%02x.bin" % (self.look, self.weapon)))
         h.alloc("rooms", size("room/index.bin"))
@@ -237,9 +238,6 @@ class Game:
 
     def room(self, room, spawns, music, camera=0, door=None):
         h, r = self.h, "room/room%s0" % room
-        h.alloc("next", size(r + ".bin"))
-        h.free("room")
-        h.rename("next", "room")
         for t in list(self.types):
             self.drop_type(t)
         for n in ["above", "enemy sounds", "partner", "door bank", "clip", "rbj", "zones", "objects", "effects",
@@ -249,7 +247,10 @@ class Game:
         if h.spared:                    # map_door
             h.free("map")
             h.free("map screen")
-        h.rename("room sounds", "old sounds")
+        h.free("room sounds")
+        h.free("room")
+        self.music(*music)
+        self.load("room", r + ".bin")
         self.load("room sounds", "sound/room%s0.bin" % room)
         self.load("rbj", r + "_rbj.bin")
         held = {content(r + "_rbj.bin")}
@@ -266,8 +267,6 @@ class Game:
         self.temp("lights", size(r + "_lit.bin"))
         self.temp("Leon's picture", size("model/%s_tex.bin" % self.look))
         self.temp("empty masks", 65536, 8)
-        h.free("old sounds")
-        self.music(*music)
         seen = []
         for s in spawns:
             self.spawn(s, seen)

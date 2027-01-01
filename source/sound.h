@@ -7,6 +7,7 @@ void sound_init(void);
 // Loads a bank; returns NULL if the file is missing.
 void *sound_bank_load(const char *path);
 void sound_bank_free(void *bank);
+int sound_bank_plays(const void *bank); // a sound of it has not ended yet
 // Plays the sample whose key range contains note; returns the DS channel or -1. volume: what the
 // distance leaves of 127, times the tone's own. note + SOUND_HIGHER: a semitone higher.
 // SOUND_ECHO: in the room's reverb whatever its tone says (the steps, FUN_8005797c).

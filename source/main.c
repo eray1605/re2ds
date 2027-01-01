@@ -1702,19 +1702,18 @@ static void map_door(void);
 // missing. The caller places the player and calls set_camera().
 static uint64_t scripted_boxes;      // boxes the room script switched (camera_occluded)
 
+static void held_in_place(void);
 static int load_room(int stage, int id)
 {
     char path[48];
     snprintf(path, sizeof(path), "nitro:/room/room%d%02x0.bin", stage, id);
-    Room next;
 #ifdef DEBUG_HEAP
     asset_failed[0] = 0;
 #endif
-    if (!room_load(&next, path))
+    FILE *there = asset_open(path);
+    if (!there)
         return 0;
-    if (room.data)
-        asset_free(room.data);
-    room = next;
+    fclose(there);
     cur_stage = stage;
     cur_room = id;
     snprintf(bg_prefix, sizeof(bg_prefix), "room%d%02x", stage, id);
@@ -1738,9 +1737,18 @@ static int load_room(int stage, int id)
     free_objects();
     roomfx_unload();
     map_door();
-    // room sound bank (the previous one may still play a short step: free it
-    // only after the new one is loaded)
-    void *old_bank = room_bank;
+    // the old room's sounds too; what still plays of them (a step) may end first
+    for (int wait = 0; wait < 30 && sound_bank_plays(room_bank); wait++)
+        swiWaitForVBlank();
+    sound_bank_free(room_bank);
+    asset_free(room.data);
+    room.data = NULL;
+    held_in_place();
+    // Nothing of the old room is left. The music comes first, as it may stay for many rooms: between
+    // the room's own files it would part the memory they leave.
+    music_room_files(stage, id);
+    if (!room_load(&room, path))
+        fatal("a room's file is damaged");
     snprintf(path, sizeof(path), "nitro:/sound/room%d%02x0.bin", stage, id);
     room_bank = sound_bank_load(path);
     sound_room(room_bank);
@@ -1781,8 +1789,6 @@ static int load_room(int stage, int id)
     roomfx_load(stage, id);
     load_lights(stage, id);
     textures_rebuild(); // the old room's textures are all freed now
-    if (old_bank)
-        sound_bank_free(old_bank);
     near_aot = NULL;
     return 1;
 }
@@ -4138,13 +4144,14 @@ void game_player_member_set(int member, int value)
     }
 }
 
-// Leon as plc.c moves him: the room's set (mode 0) and his weapon set
-// (walking = move 0, standing = move 2: 0x800116bc / 0x800116c8)
+// Leon as plc.c moves him: the room's set (mode 0), his own (mode 1, obj+0x108 from the PLD:
+// move 6 is how he kneels down, 1 steps back) and his weapon set (mode 2, obj+0x180 from the
+// PLW: walking = move 0, standing = move 2: 0x800116bc / 0x800116c8)
 static PlcBody player_body(void)
 {
     PlcBody b = { .x = player.x, .z = player.z, .dir = player.dir, .set = player.set,
                   .anim = player.anim, .key = player.key, .room_set = rbj.data ? &rbj : NULL,
-                  .own_set = &leon, .own_first = PLW_FIRST, .own_first2 = PLW_FIRST, .own_first3 = 0,
+                  .own_set = &leon, .own_first = 0, .own_first2 = PLW_FIRST, .own_first3 = 0,
                   .walk_anim = PLW_FIRST + 0,
                   .idle_anim = PLW_FIRST + 2, .table = 16 };
     return b;
@@ -8317,6 +8324,8 @@ static void apply_weapon_texture(int item)
     asset_free(t);
 }
 
+static int held_loose; // the files of the weapon (or of another player) were loaded between those of a room
+
 // Leon's model follows the weapon in hand (tools/plw2ds.py: PLW moves and hand)
 static void update_weapon_model(void)
 {
@@ -8343,6 +8352,7 @@ static void update_weapon_model(void)
     sound_bank_free(weapon_bank);
     snprintf(path, sizeof(path), "nitro:/sound/arms%02x.bin", item);
     weapon_bank = item ? sound_bank_load(path) : NULL;
+    held_loose = room.data != NULL;
     if (player.set == &leon && player.anim >= leon.header->num_anims)
         player.anim = ANIM_IDLE;
 }
@@ -8361,24 +8371,50 @@ static void voice_file(int voice)
     voice_of = voice;
 }
 
+static void player_skin(void)
+{
+    asset_free(leon_skin);
+    leon_skin = NULL;
+    if (player.type != PLAYER_ADA && player.type != 10)
+        return;
+    char path[40];
+    uint32_t size = 0;
+    snprintf(path, sizeof(path), "nitro:/model/%s_skin.bin", player_model());
+    leon_skin = asset_load(path, &size);
+    if (leon_skin && !model_skin_ok(&leon, leon_skin, size)) {
+        asset_free(leon_skin);
+        leon_skin = NULL;
+    }
+}
+
+// A weapon changed in a room has its files between the room's, and stays there when the room goes: after
+// some of them a large file (the sounds of 102's zombies) found no place in one piece. So once the old
+// room is gone they are loaded again, before anything of the new one.
+static void held_in_place(void)
+{
+    if (!held_loose)
+        return;
+    asset_free(leon_skin);
+    leon_skin = NULL;
+    asset_free(leon.data);
+    leon.data = NULL;
+    sound_bank_free(weapon_bank);
+    weapon_bank = NULL;
+    leon_weapon = -1;
+    update_weapon_model();
+    if (!leon.data)
+        fatal("the player's model is missing");
+    player_skin();
+    held_loose = 0;
+}
+
 static void player_files(void)
 {
     static int skin_of = -1;
-    char path[40];
     if (skin_of != player.type) {
-        asset_free(leon_skin);
-        leon_skin = NULL;
         leon_weapon = leon_tex_item = -1;
         update_weapon_model();
-        if (player.type == PLAYER_ADA || player.type == 10) {
-            uint32_t size = 0;
-            snprintf(path, sizeof(path), "nitro:/model/%s_skin.bin", player_model());
-            leon_skin = asset_load(path, &size);
-            if (leon_skin && !model_skin_ok(&leon, leon_skin, size)) {
-                asset_free(leon_skin);
-                leon_skin = NULL;
-            }
-        }
+        player_skin();
         skin_of = player.type;
         pose_anim = -1;
     }
@@ -9803,6 +9839,7 @@ int main(void)
     map_buffers(); // for good, so before the first room's files
     roomfx_init();
     enemy_pairs = asset_load("nitro:/sound/enem_pairs.bin", NULL);
+    music_table_reset(0); // read before the first room: it stays
     // as the PS1 boots: the title movie (PL0/ZMOVIE/TITLEL.STR: the CAPCOM
     // logo, game scenes, the G eye, the announcer's "Resident Evil 2"), then
     // the title screen; the opening comes with NEW GAME (start_game). START
