@@ -512,12 +512,12 @@ int main(int argc, char **argv)
                     dmg = fixed;
                 }
                 int aim = getenv("AIM") ? atoi(getenv("AIM")) : AIM_DOWN, hit;
-                if (weapon == 1 || weapon == 16 || weapon == 17) { // these hit by a box of their own (main.c)
+                if (weapon == 1 || (weapon >= 9 && weapon <= 11) || weapon == 16 || weapon == 17) { // these hit by a box of their own (main.c)
                     static const int16_t boxes[3][3] = { { -200, 1000, 500 }, { -1400, 1600, 800 }, { -800, 1600, 800 } };
-                    // the hand 700 ahead of him, a flame or the rocket at the enemy
+                    // the hand 700 ahead of him, a flame, a round of the launcher or the rocket at the enemy
                     const int32_t at[3] = { weapon == 1 ? p.x + (int32_t)(700 * cosf(dir * 6.2831853f / 32768.0f)) : tx, aim == AIM_DOWN ? -300 : -1200,
                                             weapon == 1 ? p.z - (int32_t)(700 * sinf(dir * 6.2831853f / 32768.0f)) : tz };
-                    hit = enemy_hit_box(at, dir, boxes[weapon == 1 ? 0 : weapon - 15], weapon,
+                    hit = enemy_hit_box(at, dir, boxes[weapon == 1 ? 0 : weapon == 16 ? 1 : 2], weapon,
                                         HIT_HEIGHT | (weapon == 17 ? HIT_ALL : weapon == 1 && aim == AIM_DOWN ? HIT_LEVEL : 0), aim);
                 } else {
                     hit = enemy_hit(p.x, 0, p.z, dir, 0, weapon, dmg, aim);

@@ -46,6 +46,11 @@ def weapon_patch(d, off):
     return head + struct.pack(f"<{PATCH_COLORS}H", *pal) + bytes(tim2png.tim_indices(tim))
 
 
+def pld_meshes(path):
+    d = open(path, "rb").read()
+    return struct.unpack_from("<I", d, struct.unpack_from("<I", d, 0)[0] + 8)[0]
+
+
 def main():
     pld, plw, work, out = sys.argv[1:5]
     tools = os.path.dirname(os.path.abspath(__file__))
@@ -59,6 +64,8 @@ def main():
     secs = struct.unpack_from(f"<{count}I", d, dir_off)
     meshes = pld2json.parse_md1(d, secs[2])
     model["meshes"][HAND_BONE] = meshes[0]
+    if os.path.basename(pld).upper()[:4] in ("PL0E", "PL0F"):  # what Ada and Sherry wear: a 16th mesh, no bone's
+        model["extra_meshes"] = pld2json.parse_md1(open(pld, "rb").read(), pld_meshes(pld))[15:16]
     if "--skin" in sys.argv:
         exe = open(sys.argv[sys.argv.index("--skin") + 1], "rb").read()
         tables = em2ds.SKINS_ADA if "PL0E" in os.path.basename(pld).upper() else em2ds.SKINS_0A

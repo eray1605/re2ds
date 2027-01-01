@@ -66,6 +66,8 @@ int enemy_grabbing(void);       // a zombie holds Leon
 void enemy_partner_hp_set(int hp, int poison); // ... and her poison (0x800cc77f bit 0)
 int enemy_partner_hp(void);
 int enemy_partner_poisoned(void);
+int enemy_partner_afraid(void); // Sherry stays behind, crouching: no door opens
+int enemy_partner_sherry(void); // it is Sherry, not Ada
 int enemy_partner_died(void);   // she was killed: the death sequence (0x800c77b4 & 0x04000000)
 #define NOISE_SHOT 0x01
 // auto-aim: nearest living enemy Leon sees within range (0 = any); -1 none
@@ -146,3 +148,4 @@ void model_gx_cost(const Model *m, int *vertices, int *polygons);
 void model_skin(const Model *m, const uint8_t *skin, const int32_t (*rot)[3], const int32_t ofs[3]);
 int model_skin_ok(const Model *m, const uint8_t *skin, uint32_t size);
 void enemy_debug_print(int tick);   // host tests only
+int enemy_skin_fades(void);     // Marvin's (0x4a) turns into a zombie's just now

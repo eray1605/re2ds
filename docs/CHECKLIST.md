@@ -71,10 +71,12 @@ Claire (disc 2; engine-notes.md 13):
 
 - [x] Her disc converted, chosen at NEW GAME, own model, things, voices, portraits, saves. **Done;** 100-105 seen in melonDS (a ROM that plays itself).
 - [x] Her weapons: bow gun (lies in 101), grenade launcher with its three rounds, Colt S.A.A., Spark Shot. — `weapons[]`, `launcher_tick`, `bolts_*`, `spark_*` (main.c), `fx_burst` (roomfx.c). **Done;** each fired and reloaded in melonDS (a ROM that plays itself); sounds not heard yet.
-- [ ] Acid rounds: a zombie that survives them sways, loses health slowly and an arm (`0x80105d48`, `0x80106250`). **S**
-- [ ] Sherry: type `0x45` as the partner, types `0x42` and `0x4b`, the part played as her, door message 8. **L**
-- [ ] The movies that share pictures with Leon's (OPN2ND, OPN2NDR, R408, R704): a format that keeps a shared picture once; his are shown. **M**
-- [ ] What A hands to the other's B: the PS1's flags kept by the clear data are there, the scripts' use of them is not checked. **M**
+- [x] Acid rounds: a zombie that survives them sways, loses health slowly and an arm; one they kill may lose its head (damage.md 3, "Acid"). — `zombie_acid`, `zombie_melts`, `melt_list`. **Done;** arm, head and fumes seen in melonDS (a ROM that plays itself).
+- [x] The grenade's and the rocket's own effects on zombies: burning bodies, legs, head and arms off. — `weapon_burns`, `grenade_burns`. **Done;** burning and the legs seen in melonDS, head and arms only in the host test.
+- [x] Sherry: type `0x45` / `0x4f` as the partner, types `0x42` and `0x4b`, the part played as her, door message 8 (enemy-others.md 17b, engine-notes.md 13). **Done;** followed, left behind, climbed and jumped down in melonDS (a ROM that plays itself), her scenes not played through.
+- [x] Marvin (`0x4a`, 202): the hand with the gun, and his skin fades into a zombie's while the scene waits for it (enemy-others.md 17b). — `marvin_turns`, `turn_over`. **Done;** the change seen in melonDS (a ROM that plays itself), the scene only in the host test.
+- [x] Her movies: all nine, with her own voices; pictures that one of Leon's has too are taken from his file (engine-notes.md 7, "RMV4"). — `str2ds.py --base`, `movie.c`. **Done;** each compared with the disc picture by picture (`movie_host.c`), R108 and R703 played in melonDS (a ROM that plays itself).
+- [x] What A hands to the other's B: both discs set and check the same flags `0x1d` (engine-notes.md 8), which the clear data keeps. **Done:** every room of both in A and B with none, all and two mixes of them (`KEPT=` in `script_host.c`), no problem; not played from an ending on.
 
 ## B. Smaller deviations from the PS1
 

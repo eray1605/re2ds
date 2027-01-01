@@ -8,7 +8,7 @@ of it belongs in the repository: like every converted file it is made
 locally from the disc.
 
 Input: the converted DS files (build/ds): voice/*.bin (RVC1, IMA-ADPCM) and
-movie/*.bin (RMV1 / RMV2 / RMV3, PCM after the frames). The audio is written as WAV
+movie/*.bin (RMV1 - RMV4, PCM after the frames). The audio is written as WAV
 to a work folder and transcribed with timestamps; results are cached there
 (a clip is only transcribed again when its WAV changed).
 
@@ -30,7 +30,7 @@ import sys
 import wave
 
 VOICE_MAGIC = 0x31435652   # "RVC1"
-MOVIE_MAGICS = (0x31564D52, 0x32564D52, 0x33564D52)  # "RMV1" 16-bit, "RMV2" / "RMV3" 8-bit audio
+MOVIE_MAGICS = (0x31564D52, 0x32564D52, 0x33564D52, 0x34564D52)  # "RMV1" 16-bit, the others 8-bit audio
 MIN_SECONDS = 0.8          # shorter clips are screams and grunts
 MAX_CHARS = 110            # one segment fits the 4-line box (30 x 4)
 
@@ -87,6 +87,8 @@ def movie_audio(path):
         magic, _w, _h, _fps, _frames, rate, offset, samples, _lz = struct.unpack("<IHHHHIIII", h)
         if magic not in MOVIE_MAGICS:
             return None
+        if magic == 0x34564D52 and struct.unpack("<12sHH", f.read(16))[2] & 1:
+            return None # the sound of another movie, and its lines (claire_overlay.py)
         f.seek(offset)
         if magic != MOVIE_MAGICS[0]:
             raw = f.read(samples)
@@ -99,7 +101,7 @@ def movie_audio(path):
 
 # what whisper "hears" in music, shots and screams
 HALLUCINATIONS = {"thanks for watching", "thank you for watching", "thank you", "thanks", "bye", "you",
-                  "please subscribe", "subtitles by the amaraorg community"}
+                  "please subscribe", "subtitles by the amaraorg community", "we ll be right back"}
 SOUND_WORD = re.compile(r"^(a+h*|u+h+|o+h+|h+m+|m+h*m*|h+a+h*|h+e+h*|hu+h+|ugh+|gah+|argh+|bang+|ow+|whoa+|"
                         r"ha+|he+|uh+|eh+|ooh+|aah+|grr+|ngh+|nah+|whew)$")
 

@@ -55,7 +55,7 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
   has doors) and with none left asks 9 "This key is useless now. Discard?"; on NO it stays with 1.
   The bits are flags 0x1f:n (n = lock & `0x3F`): scripts set them (10E, 115, 200, 304) and ask for them
   (109, 200, 211, 606), `lock_opened` / `lock_set`.
-  **Ported** (`use_door`, `locked_text`, `key_step`). Not: 8 "I can't leave Sherry alone" (Claire).
+  **Ported** (`use_door`, `locked_text`, `key_step`). 8 "I can't leave Sherry alone" (Claire): enemy-others.md 17b.
 - Item AOTs (handler `0x8004e02c`, type 2): data byte 7 bit 0 lets Leon crouch for it first
   (player routine 6); then the status screen opens as "item found" (`0x800cd750` = 2) with
   the item's picture and the system message "Will you take the\n`0xF9 1` name `0xF9 0`?"
@@ -890,6 +890,25 @@ Each is named after the room that plays it (room 2040 plays 10, the licker).
 (the diner, Claire) and `OPN2NDL.STR` (the tanker crash). `tools/str2ds.py` (ffmpeg), player
 `source/movie.c`.
 
+**What the discs share** (compared picture by picture; the voices are other ones but for the OPN2s):
+
+| Claire's | the same pictures as | but for |
+|----------|----------------------|---------|
+| OPN2NDC (her A) | OPN2NDRL (his B), its sound too | pictures 1375-1434 of 1508 |
+| OPN2NDRC (her B) | OPN2NDL (his A), its sound too | the same ones |
+| R108C | R108L, one picture later | the first 35 |
+| R408 | R409 | 1163-1327 of 2149 |
+| R700C | **R703L**, to 1291 | the last 221 |
+| R703C | **R700L**, to 854 | the last 368 |
+| R704C | R704L, from 2295 on | the first half |
+| OPN1STC | OPN1STL, from 1628 on (47 later there) | the first 1628 |
+| R204C | none | |
+| TITLEC (not used: it runs before the choice) | TITLEL, the same sound | 203-305 of 431 |
+
+"RMV4" (`str2ds.py --base`) keeps only her own pictures and a list of spans: which file goes on where, each
+with a key frame. All nine take 86 MB, the five that were in before took 84. `tests/movie_host.c` unpacks a
+movie as the player does and compares each picture with the disc's.
+
 ## 8. Death sequence (DIEDEMO)
 
 `COMMON/BIN/DIEDEMO.BIN`, loaded at `0x80190000`, states in table `0x80193560`, per game tick:
@@ -951,6 +970,10 @@ fade out, the end) run the script `0x8011a5b8` - 19 steps (jump table `0x8011a02
   count of rounds (`0x800cc77e`) goes up after each B.
   Flags 0x1d (`0x800cc628`, 8 bytes) and the rounds are carried over: after A all of them, after B
   only `0x13` and `0x14`.
+  What the scripts use of flags `0x1d` (the same rooms on both discs): 00 / 01 set in 214 (the
+  second: 208, 40C), 02 in 60C, 03 and 10 in 40A (03: 410), 04 in 202, 05 / 06 / 0f the clothes of 208,
+  09 set in 204 and 0a in 20F (read in 112, 204, 205, 207, 20B, 20F, 211), 0d in 60A, 0e in 60A and 612
+  (60A, 60B, 60E, 610), 11 in 103.
 - Steps 8-16, after a B scenario only: the extra modes and a hint, see "The extra modes" below; then
   `0x8011a334`: 60 frames, the new-game reset, the title (sub-program 0).
 - Steps 17 / 18, the end of an extra mode (flag 1:6, `0x8011a29c`): nothing of the above. MAIN30 over a
@@ -1285,8 +1308,8 @@ when its DS volume (0..2047) comes to 0, or below 1/128.
 - **Start**: the same places as Leon's, A in 100, B in 104; music tables 1 and 3; portraits of ST1.TIM.
 - **Enemies** in her scripts beyond Leon's: types `0x42`, `0x4b`, and `0x45` (Sherry, 56 spawns) where he
   has `0x41` (Ada).
-- **Movies**: hers are shown for OPN1ST, R108, R204, R700, R703. OPN2ND, OPN2NDR and R408 (his R409)
-  differ from his in one stretch of pictures, the ending (R704) in its first half: his are shown.
+- **Movies**: all hers (`R408` under the name of his R409), most of them sharing pictures with one of Leon's
+  (7, "RMV4").
 - **Her weapons** (`weapons[]`, main.c; the shapes of their hits and what the enemies do were there):
   - *Grenade launcher* (9 explosive, `0x0a` flame, `0x0b` acid; start `0x8004154c`, `0x80041930`,
     `0x80041a60`). Key 1 of the shot: effect 2 type `0x0c` out of the hand, moving along the hand's axes;
@@ -1304,4 +1327,8 @@ when its DS volume (0..2047) comes to 0, or below 1/128.
   - *Mixing* (operations 7-10): another kind of rounds changes places with what is loaded (the weapon's
     item is the rounds' - 15); a chemical makes six grenades into flame (`0x24`) or acid (`0x25`) rounds.
   - Left out: a bolt's drops of blood while it sticks, zombies melting from acid (enemy-zombie.md 7).
-- **Not ported**: Sherry as a partner and as the player, message 8 "I can't leave Sherry alone".
+- **Played as Sherry** (30A / 30D to 305, type `0x0f`): no weapon, 200 health, a body of 250. Rooms 306 and
+  405 have her moves in the RBJ set instead of the grown-ups' (climb 133 keys, jump 30, fall 20, land 38;
+  `rbj_move_keys`). Climbing she hangs on from key 57 to 86 one time in four (`0x8003b8c8`); the jump ends at
+  key 26 (600 ahead, 150 down, speed 3; `0x8003bb84`). Left out: the smaller splashes of her feet.
+- **Sherry as the partner**: enemy-others.md 17b.

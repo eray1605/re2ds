@@ -239,6 +239,7 @@ typedef struct {
     int drawable;               // textures uploaded
     int vertices, polygons;     // what one instance sends to the GPU
     int extra;                  // meshes behind the bones' own: the zombies' arm stump, torn chest
+    int turns;                  // Marvin's model (0x4a): they are his parts as a zombie's (turn_mesh)
     int num_sets;
     uint16_t set_start[MAX_SETS]; // first animation of each set
     int8_t first_child[64], next_sibling[64];
@@ -334,7 +335,12 @@ typedef struct {
     uint8_t moan_pause;
     int16_t hp;                 // obj+0x156
     int8_t stagger;             // obj+0x223
-    uint8_t burning;            // on fire (obj+0x10e | 0x80, +0x21a | 0x800; FUN_80106068)
+    uint8_t burning;            // on fire (obj+0x10e | 0x80, +0x21a | 0x800; FUN_80106068); 2: only the flames (a grenade)
+    uint8_t acid;               // an acid round's (obj+0x21a | 0x1800; FUN_80106250)
+    uint16_t melted;            // parts that melt or have (part flag 0x10)
+    uint8_t melt_ticks, melt_gain; // ... till they drop off (part+0x9e), how much further they run a tick (+0x9c)
+    int16_t drip;               // ... how far they run down (part+0x98)
+    int32_t drip_floor;         // ... not below this
     uint8_t ro_late;            // a cockroach: ticks to its late splash (obj+0x228)
     uint8_t ro_place, ro_clung; // a cockroach's place on Leon + 1; it has clung once (obj+0x226, 0x21e & 2)
     int16_t ro_gain;            // ... how its flight speeds up (obj+0x15a); shot: it was in the air
@@ -424,6 +430,7 @@ typedef struct {
     uint8_t follow_hit;         // ... hit: 0-1 struck, 2-3 thrown back / forward (obj+5 of routine 2)
     uint8_t follow_safe;        // ... nothing hits her while she is hit or dying (obj+0x1d3 & 0x80)
     uint8_t follow_health;      // ... 0 fine, 1 caution, 2 danger: her animations (obj+0x151)
+    uint8_t follow_afraid;      // ... Sherry, left behind (obj+0x21c & 0x2000)
     int16_t home_x, home_z, home_dir; // where it was set (the arms: obj+0x21c / 0x220 / 0x218)
     uint16_t kill_flag;         // array << 8 | bit set when it dies (sce_em_set's set flag, obj+0x1ce)
     uint16_t trigger;           // member 0x17 (obj+0x1d4): the room script's signal (the alligator)
@@ -530,6 +537,9 @@ typedef struct {
     uint8_t ch_step, ch_open;   // Ben, Irons: routine 8's step + 1; the opening in the chest shows
     uint8_t ch_blood;           // ... bit 0 blood on torso and arms, 1 on the head and the other arm
     uint8_t ch_hand;            // ... Irons' other left hand
+    uint8_t armed;              // the hand with a gun in it (status 0x800)
+    uint8_t zombified;          // Marvin's skin on its way to a zombie's, 0-TURN_TICKS of 128
+    uint8_t person_new;         // its init is still to come (0x80058bcc)
     int8_t ch_beat, ch_spurts;  // ... the bulge's rhythm (obj+0x16a), the blood's count (obj+0x158)
     int16_t ch_weight;          // ... the torso between its shapes (4096 = open)
     int16_t lv_x, lv_z;         // ... where they come (obj+0x21e / 0x220)
@@ -794,7 +804,16 @@ static const Model *room_sets[MAX_ENEMIES]; // the room's animations per slot (R
 #define TYPE_IRONS 0x40
 #define TYPE_BEN 0x44
 #define TYPE_BEN2 0x46
+#define TYPE_ADA 0x41             // ... and 0x43 at the end
+#define TYPE_ADA2 0x43
+#define TYPE_MARVIN 0x4A
+#define TURN_START 255          // enemy zombified: his first tick is still to come
+#define TURN_TICKS 127          // his skin fades that long
+#define TURN_GUN 8              // the hand with the gun, of his extra meshes
+#define TYPE_SHERRY 0x45
+#define TYPE_SHERRY2 0x4F         // in Claire's jacket
 static int is_person(const Enemy *e) { return types[e->type].type >= FIRST_PERSON_TYPE; }
+static int is_girl(const Enemy *e) { int t = types[e->type].type; return t == TYPE_SHERRY || t == TYPE_SHERRY2; }
 static int partner_bitten(const Enemy *src, int damage);
 static int partner_hit(int damage, int spare, int move);
 static int partner_target(EnemyTarget *her);
@@ -835,6 +854,8 @@ static void zombie_flinch(Enemy *e, int i, const EnemyTarget *p, uint32_t d);
 static void turn_round(Enemy *e, int32_t px, int32_t pz);
 static void zombie_dive(Enemy *e, const EnemyTarget *p);
 static void zombie_burn(Enemy *e, int charred);
+static void melt_tick(Enemy *e);
+static void acid_dies(Enemy *e);
 static void grab_lost(int slot);
 static void burn_flames(Enemy *e, int start);
 #define FLAMES_2C 2             // flame_set of 603's burning arm
@@ -1208,6 +1229,7 @@ static int load_type(int type)
     }
     t->type = type;
     t->pages = t->model.header->num_pages;
+    t->turns = type == TYPE_MARVIN;
     int n = t->model.header->num_bones;
     memset(t->first_child, -1, sizeof(t->first_child));
     memset(t->next_sibling, -1, sizeof(t->next_sibling));
@@ -1431,6 +1453,13 @@ void enemy_spawn(int slot, int type, int flags, int voice, int32_t x, int32_t y,
     e->sight_timer = slot & 7;
     e->routine = 1;
     chest_spawn(e);
+    // 0x8005923c, 0x800596d8; Ada's (0x80059294) also when she comes along (0x400)
+    int ada = type == TYPE_ADA || type == TYPE_ADA2;
+    if (ada || type == 0x42 || type == 0x47 || type == 0x49 || type == TYPE_MARVIN)
+        e->armed = (flags & (ada ? 0xC00 : 0x800)) != 0;
+    e->person_new = ada || is_girl(e);
+    if (type == TYPE_MARVIN)
+        e->zombified = TURN_START;
 
     if (is_dog(e)) {
         dog_spawn(e);
@@ -1653,6 +1682,21 @@ static void zombie_renew(Enemy *e)
     enter_state(e, (e->flags & 0x3F) == 6 ? ST_CHASE : ST_LURK);
 }
 
+// Marvin's skin (0x80059738 at the start, then 0x80059d0c / 0x8005a0f0 every tick): flag 0x200 fades it
+// into a zombie's and goes out when that is done (the scene waits for it), 0x100 shows it at once, and so
+// does either of them at the start.
+static void marvin_turns(Enemy *e)
+{
+    int start = e->zombified == TURN_START;
+    if (start)
+        e->zombified = 0;
+    if ((e->flags & 0x100) || (start && (e->flags & 0x200)))
+        e->zombified = TURN_TICKS;
+    else if ((e->flags & 0x200) && e->zombified < TURN_TICKS)
+        e->zombified++;
+    e->flags &= ~(e->zombified >= TURN_TICKS ? 0x300 : 0x100);
+}
+
 // Routine 0 of a zombie (0x80100674): it starts anew where it stands. Room 202 makes Marvin one
 // so (type 0x1e, flags 0, routine 0); his model has the zombies' moves. What the init does not
 // write stays: the parts a script switched off or coloured (parts_set), the members 0x14-0x1a.
@@ -1673,6 +1717,7 @@ static void zombie_start(Enemy *e)
     e->zone = old.zone;
     e->script_flags = old.script_flags;
     e->script_flags_hi = old.script_flags_hi;
+    e->zombified = old.zombified;
 }
 
 // Another type for a character (obj+8): the model stays, so its kind is relabelled
@@ -1745,7 +1790,10 @@ void enemy_member_set(int slot, int member, int value)
             e->lost_arms = value & (ARM_9 | ARM_12);
         break;
     case 0x18: e->answer[0] = (uint16_t)value; break;
-    case 0x1A: e->target = value; break;
+    case 0x1A: // room 202's scenes keep a wait of their own in it
+        e->target = value;
+        e->answer[2] = (uint16_t)value;
+        break;
     }
 }
 
@@ -1799,6 +1847,18 @@ static int crowded(int i, int32_t x, int32_t z)
 
 // Would the player's step from (from_x, from_z) to (x, z) push him deeper
 // into an enemy? Same rule as for walls: moving away is always allowed.
+static int player_half(void) // obj+0x9a by who is played: main.c, body_half
+{
+    int t = game_player_type();
+    return t == PLAYER_SHERRY ? 250 : t == PLAYER_ADA || (t < 10 && (t & 1)) ? 350 : LEON_RADIUS;
+}
+
+static int person_half(const Enemy *e) // table 0x80011308, by type; the zombies 350
+{
+    int t = types[e->type].type;
+    return is_girl(e) ? 250 : t == 0x40 || t == 0x42 ? 500 : is_person(e) && t >= 0x48 && !(t & 1) ? 450 : 350;
+}
+
 int enemy_blocks_player(int32_t from_x, int32_t from_z, int32_t x, int32_t z)
 {
     for (int i = 0; i < MAX_ENEMIES; i++) {
@@ -1811,14 +1871,15 @@ int enemy_blocks_player(int32_t from_x, int32_t from_z, int32_t x, int32_t z)
         int64_t now = nx * nx + nz * nz, before = ox * ox + oz * oz;
         const Body *b;
         int parts = bodies(e, &b);
-        if (!parts && !off_floor(e) && now < (int64_t)CONTACT_DISTANCE * CONTACT_DISTANCE && now < before)
+        int touch = player_half() + person_half(e);
+        if (!parts && !off_floor(e) && now < (int64_t)touch * touch && now < before)
             return 1;
         for (; parts > 0; parts--, b++) {
             int32_t bx, bz;
             body_at(e, b, &bx, &bz);
             nx = bx - x, nz = bz - z, ox = bx - from_x, oz = bz - from_z;
             now = nx * nx + nz * nz, before = ox * ox + oz * oz;
-            if (now < (int64_t)(b->radius + LEON_RADIUS) * (b->radius + LEON_RADIUS) && now < before)
+            if (now < (int64_t)(b->radius + player_half()) * (b->radius + player_half()) && now < before)
                 return 1;
         }
     }
@@ -1905,7 +1966,7 @@ static void walk(Enemy *e, int i, int32_t step_len);
 // skipped key's distance comes along: a third faster, the animation too.
 static void fast_step(Enemy *e, int i, int moves)
 {
-    if ((!e->fast && !e->burning) || e->key % 3 != 2)
+    if ((!e->fast && e->burning != 1) || e->key % 3 != 2)
         return;
     int32_t fwd;
     anim_step(e, &fwd);
@@ -2823,7 +2884,7 @@ static void chase(Enemy *e, int i, const EnemyTarget *p, uint32_t d)
     int32_t fwd;
     anim_step(e, &fwd);
     walk(e, i, fwd);
-    if ((e->fast || e->burning) && e->key % 3 == 2)
+    if ((e->fast || e->burning == 1) && e->key % 3 == 2)
         turn_toward(e, gx, gz, 8);
     fast_step(e, i, 1);
     if (burn_drain(e))
@@ -23033,6 +23094,9 @@ static const uint16_t partner_damage[3] = { 16, 15, 14 }; // the zombies' row (e
 // the point by Leon per kind (obj+0x21c & 3) and the kind per mode (0x800a06b8)
 static const int16_t follow_points[3][3] = { { 1000, 1300, -1300 }, { 0, 0, 0 }, { 800, 1920, 1920 } };
 static const uint8_t mode_kind[11] = { 0, 0, 0, 2, 2, 0, 0, 2, 2, 2, 2 };
+// ... Sherry's (0x800a0a1c)
+static const int16_t girl_points[3][3] = { { 700, 1100, -1100 }, { 0, 0, 0 }, { 600, 2176, 1920 } };
+static const uint8_t girl_kind[11] = { 0, 2, 2, 0, 0, 2, 2, 0, 0, 2, 2 };
 
 static int alive(const Enemy *e);
 static int on_ground(const Enemy *e);
@@ -23102,6 +23166,19 @@ static int partner_mode(const Enemy *e, const EnemyTarget *p)
 static const uint8_t pa_stand[3] = { PA_STAND, 5, 8 }, pa_walk[3] = { PA_WALK, 3, 6 },
                      pa_run[3] = { PA_RUN, 4, 7 }, pa_aside[3] = { PA_WALK, 9, 9 };
 
+// Sherry's steps standing (obj+6) and what she does there
+enum { GS_IDLE = 1, GS_LOOK = 3, GS_DUCK, GS_DOWN, GS_UP };
+#define PA_DUCK 6               // of set 0
+#define PA_LOOK_LEFT 9          // of set 1, + 1: held; 11 the other side
+#define PA_LOOK_RIGHT 11
+
+// over 500 deep (obj+0x10c against the floor's obj+0x1c2)
+static int in_deep_water(const Enemy *e)
+{
+    int32_t water = game_effect_water(e->x, e->z);
+    return water && water < e->y - 500;
+}
+
 static void partner_enter(Enemy *e, int state)
 {
     e->state = state;
@@ -23115,6 +23192,12 @@ static void partner_enter(Enemy *e, int state)
     int h = e->follow_health < 3 ? e->follow_health : 0;
     set_anim(e, SET_MAIN, state == PT_STAND ? pa_stand[h] : state == PT_RUN ? pa_run[h]
                         : state == PT_ASIDE || state == PT_TURN ? pa_aside[h] : pa_walk[h], 0);
+    if (state == PT_TURN && is_girl(e))
+        e->timer = 50;          // 0x800606bc
+    if (state == PT_STAND && e->follow_afraid && !in_deep_water(e)) { // 0x8005fdd8 step 0
+        e->sub = GS_DUCK;
+        set_anim(e, SET_GAIT, PA_DUCK, 0);
+    }
 }
 
 // 0x501: she raises the gun at the enemy (0x8005debc step 0)
@@ -23282,7 +23365,7 @@ static void partner_aside(Enemy *e, const EnemyTarget *p)
 
 static void partner_point(Enemy *e, const EnemyTarget *p)
 {
-    const int16_t *pt = follow_points[e->follow_kind < 3 ? e->follow_kind : 0];
+    const int16_t *pt = (is_girl(e) ? girl_points : follow_points)[e->follow_kind < 3 ? e->follow_kind : 0];
     int64_t best = INT64_MAX;
     for (int k = 0; k < 2; k++) {
         int16_t a = (int16_t)(p->dir + pt[1 + k] * 8);
@@ -23408,6 +23491,13 @@ void enemy_partner_hp_set(int hp, int poison)
 int enemy_partner_hp(void) { return partner_hp_kept; }
 int enemy_partner_poisoned(void) { return partner_poison; }
 int enemy_partner_died(void) { return partner_dead; }
+int enemy_partner_sherry(void) { return enemies[PARTNER_SLOT].active && is_girl(&enemies[PARTNER_SLOT]); }
+// Sherry crouches somewhere, left behind: Claire does not go through a door without her (0x8004dcfc)
+int enemy_partner_afraid(void)
+{
+    const Enemy *a = &enemies[PARTNER_SLOT];
+    return a->active && a->following && a->follow_afraid && flag_get(FOLLOW_FLAG_ARRAY, FOLLOW_FLAG);
+}
 
 // FUN_8006139c (mode 0) and the bite's own reaction after it (the spiders'
 // 0x80105e28, the dogs' 0x80105050): the damage comes off her HP and the kept
@@ -23540,6 +23630,204 @@ static const EnemyTarget *enemy_target(int i, const EnemyTarget *p, uint32_t *d,
     return buf;
 }
 
+// One step; deep water takes a third of it (0x8005d534). Did it run into something (obj+0x110 & 1)?
+static void partner_step(Enemy *e, int i, int32_t fwd)
+{
+    if (in_deep_water(e))
+        fwd -= fwd / 3;
+    int32_t x0 = e->x, z0 = e->z;
+    walk(e, i, fwd);
+    e->follow_blocked = (uint8_t)(fwd > 8 && abs(e->x - x0) + abs(e->z - z0) < fwd / 2);
+}
+
+// Sherry (types 0x45 and, in Claire's jacket, 0x4f; 0x8005f3ec): the same looks, modes and moves, but one
+// decision table for every mode (0x800a0a28) and no gun. The point by Claire is nearer (600 / 700).
+//   0 stands (0x8005fbcc / 0x8005fdd8): walks once it is 1501 away; at the point (200) she turns her head
+//     to her side (9 / 11, then 10 / 12 over and over) until it is over 400 away.
+//   Left more than 8000 behind she is afraid (obj+0x21c & 0x2000): she crouches where she is (set 0
+//     animation 6, not in deep water) until the point is within 3000 again. An enemy within 6000 she sees
+//     drives her out: away from it, running when it is under 5000, till it is over 7000 off.
+//   1 walks (0x80060014): runs from 2001 on; at 150: 11. 2 runs (0x800602cc) down to 1000.
+//   11 to Claire's facing (0x8006065c), 12 as Ada's from 50 ticks (0x800606bc), 13, 3 and 4 Ada's.
+static void girl_afraid(Enemy *e)
+{
+    e->follow_afraid = 1;
+    e->follow_back = 0;
+}
+
+// Blocked for 60 ticks she turns about for 15, or along the way to an enemy within 3000 for 30, running
+static int girl_blocked(Enemy *e, const Enemy *near)
+{
+    if (!e->follow_blocked) {
+        if (!e->follow_back)
+            e->follow_stuck = 0;
+        return 0;
+    }
+    if (e->follow_back || ++e->follow_stuck <= 60)
+        return 0;
+    e->follow_stuck = 0;
+    e->follow_back = 15;
+    e->follow_back_dir = (int16_t)((e->dir + (0x880 - (rnd() >> (rnd() & 3) & 1) * 0x100) * 8) & 32767);
+    if (near && seen_d[0] < 3000) {
+        e->follow_back = 30;
+        e->follow_back_dir = (int16_t)(angle_to(e, near->x, near->z) & 32767);
+    }
+    partner_enter(e, PT_RUN);
+    return 1;
+}
+
+static void girl_follow(Enemy *e, int i, const EnemyTarget *p, uint32_t d, uint32_t dist, int32_t wx, int32_t wz)
+{
+    const Enemy *near = seen_n ? &enemies[seen[0]] : NULL;
+    uint32_t nd = near ? seen_d[0] : 0xFFFF;
+    int32_t fwd;
+    switch (e->state) {
+    case PT_STAND:
+        e->follow_blocked = 0;
+        if (e->follow_afraid) {
+            if (near && nd < 6000) {
+                partner_enter(e, PT_WALK);
+                break;
+            }
+            if (dist < 3000) {
+                if (e->sub == GS_DOWN) {
+                    e->sub = GS_UP;
+                    e->key = anim_model(e)->anims[e->anim].count - 1;
+                } else if (e->sub == GS_IDLE) {
+                    e->follow_afraid = 0;
+                    partner_enter(e, PT_STAND);
+                }
+            }
+        } else if (dist >= 8000) {
+            girl_afraid(e);
+            if (e->sub >= GS_LOOK)
+                partner_enter(e, PT_STAND);
+        } else if (dist > 1500) {
+            partner_enter(e, in_cone(e, wx, wz, 0x400) ? PT_WALK : PT_TURN);
+            break;
+        } else if (dist < 200 && e->sub == GS_IDLE) {
+            int rel = (angle_to(e, p->x, p->z) - e->dir) & 32767;
+            e->sub = GS_LOOK;
+            e->follow_turn = 0;
+            set_anim(e, SET_MAIN, rel < 16384 ? PA_LOOK_LEFT : PA_LOOK_RIGHT, 0);
+        } else if (dist > 400 && e->sub >= GS_LOOK) {
+            partner_enter(e, PT_STAND);
+        }
+        if (e->sub == GS_UP) { // the same backwards
+            if (--e->key <= 0) {
+                e->follow_afraid = 0;
+                partner_enter(e, PT_STAND);
+            }
+        } else if (e->sub != GS_DOWN && anim_step(e, NULL)) {
+            if (e->sub == GS_DUCK) {
+                e->sub = GS_DOWN;
+            } else if (e->sub == GS_LOOK && !e->follow_turn) {
+                e->follow_turn = 1;
+                e->anim++;
+                e->key = 0;
+            }
+        }
+        break;
+    case PT_TURN:
+        if (e->timer)
+            e->timer--;
+        if (dist < 100) {
+            partner_enter(e, PT_ALIGN);
+            break;
+        }
+        if ((e->timer < 30 && dist > 1000) || !e->timer) {
+            partner_enter(e, PT_SPIN);
+            break;
+        }
+        if (near && nd < 1500 && !e->follow_blocked)
+            turn_toward(e, near->x, e->z, 0x30);
+        else
+            turn_toward(e, wx, wz, -0x30);
+        anim_step(e, &fwd);
+        partner_step(e, i, fwd);
+        break;
+    case PT_WALK:
+        if (girl_blocked(e, near))
+            break;
+        if (e->follow_afraid) {
+            if (near && nd < 5000) {
+                partner_enter(e, PT_RUN);
+                break;
+            }
+            if (near && nd > 7000) {
+                partner_enter(e, PT_STAND);
+                break;
+            }
+            if (near)
+                turn_toward(e, near->x, near->z, -0x28);
+            if (dist < 4000)
+                e->follow_afraid = 0;
+        } else if (dist > 8000) {
+            girl_afraid(e);
+            partner_enter(e, PT_STAND);
+            break;
+        } else if (dist < 150) {
+            partner_enter(e, PT_ALIGN);
+            break;
+        } else if (dist > 2000) {
+            partner_enter(e, PT_RUN);
+            break;
+        } else if (dist < 2000 && (p->noise & NOISE_RUN) && leon_faces(e, p)) {
+            partner_aside(e, p);
+            break;
+        } else if (near && nd < 1500 && in_cone(e, near->x, near->z, 1200) && !e->follow_blocked) {
+            turn_toward(e, near->x, near->z, -0x28);
+        } else {
+            turn_toward(e, wx, wz, 0x28);
+        }
+        anim_step(e, &fwd); // 0x8005d3bc
+        partner_step(e, i, fwd);
+        // 60 ticks in a row blocked close to the point, or close to Claire: turns to her (4)
+        e->timer = dist < 1500 && e->follow_blocked ? e->timer - 1 : 60;
+        e->timer2 = d < 1500 ? e->timer2 + 1 : 0;
+        if (e->timer <= 0 || e->timer2 >= 60)
+            partner_enter(e, PT_FACE);
+        break;
+    case PT_RUN:
+        if (girl_blocked(e, near))
+            break;
+        if (e->follow_back) {
+            turn_to_dir(e, e->follow_back_dir, 0x50);
+            e->follow_back--;
+        } else if (e->follow_afraid) {
+            if (near && nd > 7000) {
+                partner_enter(e, PT_STAND);
+                break;
+            }
+            if (near)
+                turn_toward(e, near->x, near->z, -0x38);
+            if (dist < 3000)
+                e->follow_afraid = 0;
+        } else if (dist > 8000) {
+            girl_afraid(e);
+            partner_enter(e, PT_STAND);
+            break;
+        } else if (dist < 1000) {
+            partner_enter(e, PT_WALK);
+            break;
+        } else if (near && nd < 2000 && in_cone(e, near->x, near->z, 0x400) && !e->follow_blocked) {
+            turn_toward(e, near->x, near->z, -0x48);
+        } else {
+            turn_toward(e, wx, wz, 0x48);
+        }
+        anim_step(e, &fwd);
+        partner_step(e, i, fwd);
+        break;
+    case PT_ALIGN:
+        anim_step(e, NULL);
+        if (facing_like(e, p->dir, 0x50))
+            partner_enter(e, PT_STAND);
+        else
+            turn_to_dir(e, p->dir, 0xa0);
+        break;
+    }
+}
+
 static void partner_follow(Enemy *e, int i, const EnemyTarget *p, uint32_t d)
 {
     if (!e->following) {
@@ -23549,6 +23837,7 @@ static void partner_follow(Enemy *e, int i, const EnemyTarget *p, uint32_t d)
         e->follow_health = 0;   // obj+0x151 = 0 (0x80059454); her first stand works it out
         e->anim_set = NULL; // her own animations, not the room's
         e->follow_mode = e->follow_kind = e->follow_new = 0;
+        e->follow_afraid = e->follow_blocked = e->follow_back = e->follow_stuck = 0;
         e->follow_mode_timer = 0;
         e->follow_cool = 0;
         e->follow_target = -1;
@@ -23564,7 +23853,7 @@ static void partner_follow(Enemy *e, int i, const EnemyTarget *p, uint32_t d)
         int mode = partner_mode(e, p);
         e->follow_new = 0;
         if (mode != e->follow_mode) {
-            e->follow_kind = mode_kind[mode];
+            e->follow_kind = (is_girl(e) ? girl_kind : mode_kind)[mode];
             e->follow_new = 1;
         }
         e->follow_mode = (uint8_t)mode;
@@ -23579,6 +23868,10 @@ static void partner_follow(Enemy *e, int i, const EnemyTarget *p, uint32_t d)
     int walking = (p->noise & NOISE_WALK) != 0, running = (p->noise & NOISE_RUN) != 0;
     const Enemy *near = seen_n ? &enemies[seen[0]] : NULL;
     int32_t fwd;
+    if (is_girl(e) && e->state != PT_ASIDE && e->state != PT_FACE && e->state != PT_SPIN) {
+        girl_follow(e, i, p, d, dist, wx, wz);
+        return;
+    }
     switch (e->state) {
     case PT_STAND: // 0x8005c950; with an enemy near 0x8005cbc0
         anim_step(e, NULL);
@@ -23617,11 +23910,7 @@ static void partner_follow(Enemy *e, int i, const EnemyTarget *p, uint32_t d)
         else
             turn_toward(e, wx, wz, -0x30);
         anim_step(e, &fwd);
-        {
-            int32_t x0 = e->x, z0 = e->z;
-            walk(e, i, fwd);
-            e->follow_blocked = (uint8_t)(fwd > 8 && abs(e->x - x0) + abs(e->z - z0) < fwd / 2);
-        }
+        partner_step(e, i, fwd);
         break;
     case PT_SPIN: // 0x8005f394 / 0x8005dcf8: on the spot to the point by Leon at 0xa0, then walks
         anim_step(e, NULL);
@@ -23650,10 +23939,8 @@ static void partner_follow(Enemy *e, int i, const EnemyTarget *p, uint32_t d)
         } else {
             turn_toward(e, wx, wz, run ? 0x38 : 0x28);
         }
-        int32_t x0 = e->x, z0 = e->z;
-        walk(e, i, fwd);
-        int blocked = fwd > 8 && abs(e->x - x0) + abs(e->z - z0) < fwd / 2; // obj+0x110 & 1
-        e->follow_blocked = (uint8_t)blocked;
+        partner_step(e, i, fwd);
+        int blocked = e->follow_blocked;
         if (!blocked) {
             e->follow_stuck = 0;
         } else if (!e->follow_back && ++e->follow_stuck > 60) { // turns about
@@ -24146,6 +24433,10 @@ void enemy_tick(const EnemyTarget *p)
             continue;
         if (e->hit_lock)
             e->hit_lock--;
+        if (e->person_new) { // 0x80058f64: status 0x400 brings Ada or Sherry along, without it she is the scene's
+            e->person_new = 0;
+            flag_set(FOLLOW_FLAG_ARRAY, FOLLOW_FLAG, (e->flags & 0x400) != 0);
+        }
         if (shadows[i].pool) {
             shadows[i].pool--;
             int by_8 = is_spider(e) || is_dog(e) || is_ivy(e);
@@ -24182,6 +24473,8 @@ void enemy_tick(const EnemyTarget *p)
             e->bleed--;
         }
         enemy_neck_tick(e);
+        if (types[e->type].turns)
+            marvin_turns(e);
         if (e->state == ST_DEAD) {
             shadow_dies(e, i);
             if (e->body_step && e->body_step != BODY_STILL && is_zombie(e))
@@ -24190,7 +24483,7 @@ void enemy_tick(const EnemyTarget *p)
                 spider_dead(e, i);
             // status 0x80 (burnt): its colours go down 1 of 128 every 4 frames until the
             // chest's is 0x10 (0x8010a74c)
-            if ((e->burning || (e->flags & 0x80)) && is_zombie(e) && e->body_dark < (e->charred ? 0x30 : 0x70) &&
+            if ((e->burning == 1 || (e->flags & 0x80)) && is_zombie(e) && e->body_dark < (e->charred ? 0x30 : 0x70) &&
                 !(++e->burn_tick & 3))
                 e->body_dark++;
             continue;
@@ -24373,6 +24666,8 @@ void enemy_tick(const EnemyTarget *p)
             stand_aside(&enemies[i], i);
     for (int i = 0; i < MAX_ENEMIES; i++) {
         Enemy *e = &enemies[i];
+        if (e->melt_ticks && present(e))
+            melt_tick(e);
         if (!e->burning)
             continue;
         if (present(e)) {
@@ -24940,12 +25235,15 @@ static void dive_tick(Enemy *e, int i, const EnemyTarget *p, uint32_t d)
 // dimming here). Burning, it walks as fast as the fast zombies (status 0x80: FUN_80029e00
 // skips a key) and loses 1 HP every 8 frames, turning 64 or -64 (burn_drain).
 #define CHARRED_DIM 20          // about 0x50 / 0x80 of its colours
-static const struct { uint8_t bone; int16_t up; uint8_t size; } flame_parts[3][3] = {
+static const struct { uint8_t bone; int16_t up; uint8_t size; } flame_parts[4][3] = {
     { { 0, 200, 10000 / 64 }, { BONE_HEAD, 0, 5000 / 64 }, { 3, 200, 5096 / 64 } },
     { { 0, 0, 10000 / 64 }, { 3, 200, 5000 / 64 }, { 6, -200, 5096 / 64 } },
     // 603's burning arm (type 0x2c, 0x8010014c): sub 1; the third sits 100 behind its part
     { { 0, 0, 0x1600 / 64 }, { 1, 500, 0x1600 / 64 }, { 2, 0, 0x1200 / 64 } },
+    // FUN_8010634c, the grenade's and the rocket's: two
+    { { 0, 200, 10000 / 64 }, { 3, 200, 5096 / 64 }, { 0, 0, 0 } },
 };
+#define FLAMES_GRENADE 3
 
 static void burn_flames(Enemy *e, int start)
 {
@@ -24957,6 +25255,8 @@ static void burn_flames(Enemy *e, int start)
     for (int k = 0; k < 3; k++) {
         int bone = flame_parts[e->flame_set][k].bone;
         int handle = FIRE_FX + i * 3 + k;
+        if (!flame_parts[e->flame_set][k].size)
+            continue;
         if (bone >= types[e->type].model.header->num_bones || (k && (e->hide_bones >> bone & 1)) || (!start && (e->flames_out >> k & 1))) {
             game_enemy_effect_end(handle);
             continue;
@@ -24978,7 +25278,7 @@ static void burn_flames(Enemy *e, int start)
 
 static void zombie_burn(Enemy *e, int charred)
 {
-    if (e->burning)
+    if (e->burning == 1)
         return;
     e->burning = 1;
     e->charred = charred;
@@ -24986,17 +25286,99 @@ static void zombie_burn(Enemy *e, int charred)
     burn_flames(e, 1);
 }
 
+// FUN_8010634c: the grenade or the rocket leaves it charred with two flames; they cost it nothing
+static void grenade_burns(Enemy *e)
+{
+    if (e->burning == 1)
+        return;
+    e->burning = 2;
+    e->charred = 1;
+    e->flame_set = FLAMES_GRENADE;
+    burn_flames(e, 1);
+}
+
+// FUN_80106250: an acid round eats at it. Fumes (core effect 4 sub 0xf) at the chest, an arm and the
+// hips, those parts dark and yellow (acid_colour). It loses 1 HP every 8 frames like a burning one,
+// but at its own pace, and sways (burn_drain).
+static void zombie_acid(Enemy *e)
+{
+    e->acid = 1;
+    ga_effect(e, 0, 4, 0x0F, 6000, 0, 0, 0);
+    if (!(e->hide_bones >> 12 & 1))
+        ga_effect(e, 12, 4, 0x0F, 4000, 0, 0, 0);
+    if (!(e->hide_bones >> 3 & 1))
+        ga_effect(e, 3, 4, 0x0F, 4000, 0, 0, 0);
+}
+
+// Parts melt (part flag 0x10, 0x800282dc): for so many ticks each triangle's first corner runs
+// further down (melt_lists), then they drop off and are gone when they touch the floor (0x80028098)
+static void zombie_melts(Enemy *e, uint16_t mask, int ticks, int gain)
+{
+    mask &= (uint16_t)~e->hide_bones;
+    if (!mask)
+        return;
+    e->melted |= mask;
+    e->melt_ticks = (uint8_t)ticks;
+    e->melt_gain = (uint8_t)gain;
+    e->drip = 0;
+    e->drip_floor = e->y;
+    for (int b = 0; b < 16; b++)
+        if (mask >> b & 1)
+            ga_effect(e, b, 4, 0x0F, ticks > 30 ? 3000 : 4000, 0, 0, 0);
+}
+
+static void melt_tick(Enemy *e)
+{
+    e->drip += e->melt_gain;
+    e->drip_floor = e->y;
+    if (--e->melt_ticks)
+        return;
+    uint16_t mask = e->melted & (uint16_t)~e->hide_bones;
+    if (!mask)
+        return;
+    Piece *pc = drop_parts(e, mask, 0, 0, 0, 30);
+    piece_lies(pc, e);
+    pc->goes = 2;
+}
+
+// The recoil from the first acid round (0x80105d50): half the time a forearm and its hand melt
+// off, the other arm (0x20 / 0x40) counts as whole again
+static void acid_arm(Enemy *e)
+{
+    if (rnd() & 1)
+        return;
+    int s = rnd(), side12 = (s >> (rnd() & 3)) & 1;
+    if (types[e->type].model.header->num_bones < 15)
+        return;
+    e->lost_arms = side12 ? ARM_12 : (e->lost_arms | ARM_9);
+    zombie_melts(e, side12 ? 0x6000 : 0x0C00, 50, 5);
+}
+
+// It dies of acid (0x80108660): half the time the head melts, and it will not crawl on (0x80108890)
+static void acid_dies(Enemy *e)
+{
+    zombie_acid(e);
+    if (rnd() & 1) {
+        zombie_melts(e, 1 << BONE_HEAD, 30, 10);
+        e->crawl_after = 0;
+    }
+}
+
 // the chase and the lunge (0x80101d50 / 0x80102440): 1 if it burnt to death
 static int burn_drain(Enemy *e)
 {
-    if (!e->burning || (++e->burn_tick & 7))
+    if (e->acid) // 0x80101e38 / 0x801024ec: it sways
+        e->dir = (e->dir + (64 - rnd() / 2) * 8) & 32767;
+    if ((e->burning != 1 && !e->acid) || (++e->burn_tick & 7))
         return 0;
     int s = rnd();
     s = (s >> (rnd() & 3)) & 1;
     e->dir = (e->dir + (64 - s * 128) * 8) & 32767;
     if (--e->hp >= 0)
         return 0;
-    fall(e, 1); // routine 3 with the flame round's death (0x80108470)
+    fall(e, 1); // routine 3 with the flame or the acid round's death (0x80108470)
+    if (e->acid)
+        acid_dies(e);
     sound_at(e, (rnd() & 1) ? SND_MOAN + 3 : SND_MOAN + 1);
     return 1;
 }
@@ -25593,6 +25975,13 @@ static void draw_piece(const EnemyType *t, const Enemy *e, const Piece *pc)
     g.flinch = 0;
     g.ga_grow = 0;
     memset(&g.neck, 0, sizeof(g.neck));
+    if (g.melted & pc->mask) { // where it is, for melt_list
+        g.x = pc->x;
+        g.y = pc->y + pc->drop;
+        g.z = pc->z;
+        g.dir = pc->dir;
+        g.drip_floor = pc->floor;
+    }
     if (pc->flat[0]) {
         memcpy(g.flat, pc->flat, sizeof(g.flat));
         g.x = pc->x;
@@ -25988,6 +26377,27 @@ int enemy_hit_box(const int32_t at[3], int16_t dir, const int16_t box[3], int we
     return hit;
 }
 
+// What a hit does to a zombie besides its damage: the flamethrower (0x10) sets it alight from its
+// 10th hit (+0x23a, the flinch 0x80105378 and on the ground 0x80104e80), the launcher's flame round
+// (10) and acid round (11) on the ground, from near (the recoil 0x80105b00) or when they kill
+// (0x80108470), the grenade (9) on the ground, it and the rocket (0x11) when they kill
+static void weapon_burns(Enemy *e, int weapon, int down, int near)
+{
+    int dead = e->hp < 0;
+    if (weapon == 0x10) {
+        if (e->flame_hits >= 9)
+            zombie_burn(e, 0);
+        if (e->flame_hits < 255)
+            e->flame_hits++;
+    } else if (weapon == 0x0A && (down || dead || near)) {
+        zombie_burn(e, 1);
+    } else if (weapon == 0x0B && (dead ? is_crawler(e) && !e->acid : down || near)) { // dead: acid_dies
+        zombie_acid(e);
+    } else if ((weapon == 0x09 && (down || dead)) || (weapon == 0x11 && dead)) {
+        grenade_burns(e);
+    }
+}
+
 // ... what it does to the enemy best. box: 0 near, 1 middle, 2 far; zone: 0 the legs, 1 the body, 2 above
 // (obj+0x1d2 = 3 * box + zone); the shot came from x, z toward dir
 static int enemy_struck(int best, int box, int zone, int weapon, int32_t x, int32_t z, int16_t dir, int aim)
@@ -26121,6 +26531,7 @@ static int enemy_struck(int best, int box, int zone, int weapon, int32_t x, int3
     if (is_crawler(e)) {
         e->hp -= damage[box];
         game_blood(0, e->x, e->y - 300, e->z, dir, 20, e->y);
+        weapon_burns(e, weapon, 0, 1); // 0x801078a0, dead 0x80108a40
         if (e->hp < 0)
             crawler_die(e, best);
         else if (e->state != ST_GRAB)
@@ -26129,35 +26540,31 @@ static int enemy_struck(int best, int box, int zone, int weapon, int32_t x, int3
     }
     e->hp -= damage[box];
     game_blood(0, e->x, e->y - 2300, e->z, dir, 20, e->y);
-    // fire: the flamethrower (0x10) sets it alight from its 10th hit (+0x23a, the flinch
-    // 0x80105378 and on the ground 0x80104e80), the grenade launcher's flame round (10) lying,
-    // in the upper body (the recoil 0x80105b00) or when it kills (0x80108470)
-    if (is_zombie(e) && !is_person(e)) {
-        if (weapon == 0x10) {
-            if (e->flame_hits >= 9)
-                zombie_burn(e, 0);
-            if (e->flame_hits < 255)
-                e->flame_hits++;
-        } else if (weapon == 0x0A && (e->state == ST_LYING || e->state == ST_DOWN || e->hp < 0 || box == 0)) {
-            zombie_burn(e, 1);
-        }
-    }
+    int standing = e->state != ST_LYING && e->state != ST_DOWN && e->state != ST_GRAB;
+    int bomb = weapon == 0x09 || weapon == 0x11, etched = e->acid;
+    // shot dead by the grenade or the rocket: burning, but not when only the legs go or the rocket
+    // was not near (0x80107378, 0x80109550)
+    if (is_zombie(e) && !is_person(e) && !(bomb && standing && (box == 0 ? zone == 0 : box == 1 && weapon == 0x11)))
+        weapon_burns(e, weapon, e->state == ST_LYING || e->state == ST_DOWN, box == 0);
     int shotgun = weapon == 7 || weapon == 8;
     if (shotgun) // the shotgun's spread: a burst of blood, not the handgun's splash
         blood_burst(e, dir, box == 0 ? 1600 : 1400);
     // Head bursts: the shotgun aimed up from near (0x80108b2c: head and arms)
     // and the magnums' killing hit (0x80109204) take the head off (part 8): it
     // dies, half the time (rand & 1) after walking on headless (headless_tick).
-    int standing = e->state != ST_LYING && e->state != ST_DOWN && e->state != ST_GRAB;
     if (is_zombie(e) && !is_person(e) && !is_crawler(e) && standing && zone == 0 &&
-        (shotgun || ((weapon == 5 || weapon == 6) && e->hp < 0))) {
+        (shotgun || (bomb && box == 0) || ((weapon == 5 || weapon == 6) && e->hp < 0))) {
         zombie_legs(e, best, dir);
         return best;
     }
+    // The grenade from near does the same to one it kills a quarter of the time, else it throws it
+    // back (0x80108c34); the rocket always.
+    int bombed = bomb && is_zombie(e) && !is_person(e) && standing && e->hp < 0;
+    int tears = (shotgun && aim == AIM_UP && box == 0) || (bombed && box == 0 && (weapon == 0x11 || !(rnd() & 3)));
     if (!is_person(e) && standing &&
-        ((shotgun && aim == AIM_UP && box == 0) || ((weapon == 5 || weapon == 6) && e->hp < 0))) {
+        (tears || ((weapon == 5 || weapon == 6) && e->hp < 0))) {
         e->hide_bones |= 1 << BONE_HEAD;
-        if (shotgun) { // 0x80108b2c: the arm of parts 9-11 too, half the time the other (12-14)
+        if (tears) { // 0x80108b2c: the arm of parts 9-11 too, half the time the other (12-14)
             uint16_t off = (e->lost_arms & ARM_9) ? 0 : 0x0E00;
             if (!(e->lost_arms & ARM_12) && !(rnd() & 1))
                 off |= 0x7000;
@@ -26179,13 +26586,13 @@ static int enemy_struck(int best, int box, int zone, int weapon, int32_t x, int3
             e->flinch = 0;
             e->standing = 0;
             e->routine = 1;
-            e->timer = shotgun ? (rnd() & 0x1F) + 15 : (rnd() & 0x3F) + 30;
+            e->timer = tears ? (rnd() & 0x1F) + 15 : (rnd() & 0x3F) + 30;
             set_anim(e, SET_GAIT, e->gait, 0);
             grab_lost(best);
             return best;
         }
         e->push_dir = dir;
-        e->push = shotgun ? 300 : 0;
+        e->push = tears ? 300 : 0;
         fall(e, 1);
         return best;
     }
@@ -26247,10 +26654,20 @@ static int enemy_struck(int best, int box, int zone, int weapon, int32_t x, int3
             return best;
         }
     }
+    if (bombed && box < 2 && (box == 0 || weapon == 0x11)) { // 0x80109550
+        e->push_dir = dir;
+        blood_burst(e, dir, 1900);
+        e->push = 400;
+        fall(e, 1);
+        sound_at(e, (rnd() & 1) ? SND_MOAN + 3 : SND_MOAN + 1);
+        return best;
+    }
     if (e->hp < 0) { // dies (0x80108470)
         int down = !standing;
         fall(e, 1);
         e->crawl_after = !down && is_zombie(e) && !is_person(e) && !is_crawler(e);
+        if (weapon == 0x0B && is_zombie(e) && !is_person(e))
+            acid_dies(e);
         sound_at(e, (rnd() & 1) ? SND_MOAN + 3 : SND_MOAN + 1);
         return best;
     }
@@ -26265,8 +26682,11 @@ static int enemy_struck(int best, int box, int zone, int weapon, int32_t x, int3
         sound_at(e, (rnd() & 1) ? SND_MOAN + 1 : SND_MOAN + 2);
         e->moan_pause = MOAN_PAUSE;
     }
-    if (weapon == 0x0A && box == 0 && e->state != ST_RECOIL) { // the flame round's table: 0x80105b00
+    // the grenade launcher's tables from near (0x8010c8a8, 0x8010c8cc, 0x8010c8f0): 0x80105b00
+    if (weapon >= 0x09 && weapon <= 0x0B && box == 0 && e->state != ST_RECOIL) {
         zombie_recoil(e, shot_from_behind(e, dir));
+        if (weapon == 0x0B && !etched && is_zombie(e) && !is_person(e))
+            acid_arm(e);
         return best;
     }
     if (e->stagger <= 0) {
@@ -26396,6 +26816,103 @@ static void light_part_alone(const Enemy *e, int bone)
 #define MO_STUMP_FIRST 13
 #define MO_STUMP_FOR 3
 
+// What Ada and Sherry wear at part 0 once the story is that far: Ada's part 16 at her hip
+// (0x80059294; flag 3:0x50), Sherry's 15, her pendant (0x800595dc; flag 4:0xff)
+static void draw_worn(const EnemyType *t, const Enemy *e)
+{
+    int ada = t->type == TYPE_ADA || t->type == TYPE_ADA2;
+    if (t->extra <= ada || !(ada ? flag_get(3, 0x50) : is_girl(e) && flag_get(4, 0xFF)))
+        return;
+    glPushMatrix();
+    if (ada)
+        glTranslatef32(66, -654, 0);
+    else
+        glTranslatef32(8, -429, 0);
+    gm_lists(t, t->model.header->num_bones + ada);
+    glPopMatrix(1);
+}
+
+#define POLY_DEPTH_EQUAL (1 << 14) // drawn where the depth is the same
+// Is a skin half way to another one? (main.c blends the polygons with each other then)
+int enemy_skin_fades(void)
+{
+    for (int i = 0; i < MAX_ENEMIES; i++)
+        if (present(&enemies[i]) && types[enemies[i].type].turns && enemies[i].zombified &&
+            enemies[i].zombified < TURN_TICKS)
+            return 1;
+    return 0;
+}
+
+static uint32_t turn_format;    // glPolyFmt of the one drawn now, without its lights (turn_over)
+
+// the parts' colours after an acid round (0x80106250, part + 0x70)
+static const uint8_t *acid_colour(int bone)
+{
+    static const uint8_t rgb[3][3] = { { 0x40, 0x40, 0x1E }, { 0x50, 0x50, 0x28 }, { 0x60, 0x60, 0x32 } };
+    return bone == 0 || bone == 1 || bone == BONE_HEAD ? rgb[0] : bone == 2 || bone == 5 ? rgb[1] :
+           bone == 9 || bone == 12 ? rgb[2] : NULL;
+}
+
+// A melting part's display list (0x8002cf24 / 0x8002d294): each polygon's first corner lower by drip
+// in the room, but not below the floor
+static void melt_list(const uint32_t *w, GmMtx at, int drip, int32_t floor)
+{
+    uint32_t len = *w++, k = 0;
+    int corners = 3, corner = 0;
+    while (k < len) {
+        uint32_t ids = w[k++];
+        for (int c = 0; c < 4; c++) {
+            int cmd = (ids >> (8 * c)) & 0xFF;
+            if (cmd == 0x40) {
+                corners = w[k] == 1 ? 4 : 3;
+                corner = 0;
+                glBegin(w[k++]);
+            } else if (cmd == 0x21) {
+                glNormal(w[k++]);
+            } else if (cmd == 0x22) {
+                glTexCoord2t16(w[k] & 0xFFFF, w[k] >> 16);
+                k++;
+            } else if (cmd == 0x23) {
+                int32_t v[3] = { (int16_t)w[k], (int16_t)(w[k] >> 16), (int16_t)w[k + 1] };
+                if (corner == 0) {
+                    int32_t y = at.t[1] + ((at.r[1][0] * v[0] + at.r[1][1] * v[1] + at.r[1][2] * v[2]) >> 12);
+                    int32_t d = y + drip > floor ? floor - y : drip;
+                    for (int q = 0; q < 3; q++)
+                        v[q] += (at.r[1][q] * d) >> 12;
+                }
+                glVertex3v16((int16_t)v[0], (int16_t)v[1], (int16_t)v[2]);
+                k += 2;
+                corner = corner + 1 < corners ? corner + 1 : 0;
+            } else if (cmd == 0x20 || cmd == 0x14) {
+                k++;
+            }
+        }
+    }
+    glEnd();
+}
+
+// Marvin (0x4a, room 202) turns into a zombie before the player's eyes: his meshes 15 and 17-22 are parts
+// 8-14 once more with a zombie's skin (table 0x800a03f8), 16 the torn chest of all zombies, 23 the hand with the gun.
+static int turn_mesh(const EnemyType *t, int bone)
+{
+    static const uint8_t mesh[7] = { 2, 5, 6, 7, 3, 0, 4 }; // parts 8-14, from mesh 15 on
+    return t->extra > TURN_GUN && bone >= 8 && bone < 15 ? t->model.header->num_bones + mesh[bone - 8] : -1;
+}
+
+// The PS1 adds the two skins up, one getting darker as the other gets brighter (0x80059d0c); here the
+// second lies over the first and gets denser: the same sum, and of the same corners, so the depth is equal.
+// Not of the hand with the gun: from half way on that one lies over the zombie's and fades, as there.
+static void turn_over(const EnemyType *t, const Enemy *e, int mesh, int share, int same_corners)
+{
+    int alpha = share * 31 / 128;
+    if (alpha < 1 || !turn_format)
+        return;
+    glPolyFmt((turn_format & ~POLY_ALPHA(31)) | POLY_ALPHA(alpha) | (same_corners ? POLY_DEPTH_EQUAL : 0) |
+              light_from_camera(e, NULL));
+    gm_lists(t, mesh);
+    glPolyFmt(turn_format | light_from_camera(e, NULL));
+}
+
 // in the ITCM (4 KB of its 32): up to 360 parts a frame, in the 8 KB cache it and what it calls push
 // each other out
 ITCM_CODE static void draw_bone(const EnemyType *t, const Enemy *e, int bone)
@@ -26426,6 +26943,7 @@ ITCM_CODE static void draw_bone(const EnemyType *t, const Enemy *e, int bone)
     model_turn(rot[0], turn_y, turn_z);
     if (bone == 0 && bend)
         glRotateZi(-bend * 8);
+    int melts = bone < 16 && (e->melted >> bone & 1);
     int mesh = bone, wing = is_moth(e) && bone >= MO_STUMP_FOR && bone < MO_STUMP_FOR + 4;
     if (e->stump && bone == e->stump && t->extra > 0)
         mesh = m->header->num_bones; // the arm's stump
@@ -26440,6 +26958,20 @@ ITCM_CODE static void draw_bone(const EnemyType *t, const Enemy *e, int bone)
             mesh = t->chest[CH_BLOOD + bone];
         else if (bone == 11 && e->ch_hand && t->chest[CH_HAND] >= 0)
             mesh = t->chest[CH_HAND];
+    }
+    if (bone == 11 && e->armed && t->extra > 0)
+        mesh = m->header->num_bones + (t->turns ? TURN_GUN : 0);
+    int over = t->turns && e->zombified && e->zombified != TURN_START ? turn_mesh(t, bone) : -1; // his part as a zombie's
+    if (over >= 0 && e->zombified >= TURN_TICKS) {
+        mesh = over;
+        over = -1;
+    }
+    int gun = bone == 11 && e->armed, share = e->zombified;
+    if (over >= 0 && gun && share >= 64) {
+        int hand = mesh;
+        mesh = over;
+        over = hand;
+        share = 128 - share;
     }
     int slim = e->g1_slim[0] && !(bone >= 1 && bone <= 6 && bone != 3); // all but the arm with the pipe
     int claw = e->gb_claws && bone >= GB_CLAW_FIRST && bone <= GB_CLAW_LAST;
@@ -26489,6 +27021,9 @@ ITCM_CODE static void draw_bone(const EnemyType *t, const Enemy *e, int bone)
         part_colour(bone & 1 ? (const uint8_t[3]){ 0x4f, 0x2f, 0x10 } : (const uint8_t[3]){ 0x3f, 0x1f, 0x10 });
     if (red)
         part_colour((const uint8_t[3]){ 208, 80, 80 }); // 0x80102a7c
+    int eaten = e->acid && !e->charred && (melts || acid_colour(bone));
+    if (eaten)
+        part_colour(melts ? acid_colour(0) : acid_colour(bone));
     for (int p = 0; p < t->pages && !(bone < 16 && (e->hide_bones >> bone & 1)) && !(bone < 32 && ((e->dark_parts | e->parts_off) >> bone & 1)) &&
                     !(t->shapes && bone < 32 && (bk.hidden >> bone & 1));
          p++) {
@@ -26499,21 +27034,28 @@ ITCM_CODE static void draw_bone(const EnemyType *t, const Enemy *e, int bone)
             int look = eye >= 0 && p == bk.eye_page[eye];
             if (look)
                 eye_shift(bk.eye[eye].u, bk.eye[eye].v);
-            glCallList((const u32 *)((const uint8_t *)m->data + off));
+            if (melts)
+                melt_list((const uint32_t *)((const uint8_t *)m->data + off), part_matrix(e, bone), e->drip, e->drip_floor);
+            else
+                glCallList((const u32 *)((const uint8_t *)m->data + off));
             if (look)
                 eye_shift(0, 0);
         }
     }
+    if (over >= 0 && !((e->hide_bones | e->dark_parts | e->parts_off) >> bone & 1))
+        turn_over(t, e, over, share, !gun);
     if (wing && e->mo_burning)
         light_from_camera(e, NULL);
     if (scene)
         game_light_part(NULL);
-    if (tint || red || acid)
+    if (tint || red || acid || eaten)
         part_light(NULL);
     if (bone == 0 && e->ch_open && t->chest) // moves with the torso (0x800588bc / 0x800589d0)
         gm_lists(t, t->chest[CH_OPEN]);
     if (scaled || skin)
         glPopMatrix(1);
+    if (bone == 0 && t->type >= TYPE_ADA && t->type <= TYPE_SHERRY2)
+        draw_worn(t, e);
     int slot = (int)(e - enemies); // what the part carries (main.c; the legs' copy carries nothing)
     if (slot >= 0 && slot < MAX_ENEMIES)
         game_draw_attached(slot == PARTNER_SLOT ? 1 : slot + 2, bone);
@@ -26984,8 +27526,8 @@ void enemy_draw(int reserve_vertices, int reserve_polygons)
         else if (e->charred || (e->body_dark && !is_last(e) && !e->flat_world)) // their own: gm_draw, draw_flat
             dim = (e->charred ? CHARRED_DIM : 31) - e->body_dark * 31 / 128;
         game_light_dim(dim);
-        glPolyFmt(POLY_ALPHA(e->em_fade ? e->em_fade : 31) | cull_models | POLY_ID(3 + order[k]) |
-                  light_body(e));
+        turn_format = POLY_ALPHA(e->em_fade ? e->em_fade : 31) | cull_models | POLY_ID(3 + order[k]);
+        glPolyFmt(turn_format | light_body(e));
         if (is_train(e)) {
             gm_draw(t, e);
         } else if (types[e->type].type == TYPE_SUPER_TYRANT && sut.burst) {

@@ -338,7 +338,7 @@ the types that borrow this AI have neither the animations nor the grab.
   time) is the same in the lunge (`0x80101f0c`).
 - State 2 at once if the player runs (`0x04`), `d < 2500` and in the ±116° cone.
 - With flag `0x1000` in `obj+0x21a` the zombie loses 1 HP every 8 frames and staggers
-  (assumed: burning or acid). It dies below 0 HP.
+  (an acid round, see [damage.md](damage.md) "Acid"). It dies below 0 HP.
 
 The target is found through the room's path zones (RDT section 12, `FUN_80046fb0` /
 `FUN_80047308`): a depth-first search through the zones with portal midpoints, an 800 unit
@@ -425,8 +425,6 @@ Sequence over the sub state `obj+6`:
 ## 7. Open points
 
 - The crawler tables in detail.
-- The acid rounds (weapon 11, Claire's): 1 HP every 8 frames, swaying, an arm melting off
-  (`0x80105d48`, `0x80106250`). Not ported: they only take the damage.
 - What an enemy's door AOT (room 410, SAT `0x42`) and water AOTs (SAT bit 1) do on the DS.
 - Hits, weapon damage, death and head shots: see [damage.md](damage.md).
 

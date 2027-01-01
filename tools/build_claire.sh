@@ -53,16 +53,22 @@ for s in 1 2 3 4 5 6 7; do
 done
 python3 -I tools/xa2ds.py --common $EXE "$DISC/PL1/VOICE/VOICE10.XAS.raw2352" $OUT/voice > /dev/null
 
-# the movies with her in them, under the names of Leon's. The others differ in a few pictures (OPN2NDC,
-# OPN2NDRC, R408) and would not fit into the 512 MB; his are shown (R704C, the ending: half of it is hers)
+# the movies, under the names of Leon's. Most share pictures with one of his - her second ending with his
+# first one and the other way round -, which are not stored again: hers, name, fps, his, its name
 mkdir -p $OUT/movie
-for m in OPN1STC:opn1:15 R108C:r108l:10 R204C:r204l:10 R700C:r700l:10 R703C:r703l:10; do
-    src="$DISC/PL1/ZMOVIE/${m%%:*}.STR.raw2352"
-    rest="${m#*:}"
-    [ -f "$src" ] && echo "$src $OUT/movie/${rest%%:*}.bin ${rest##*:}"
-done | xargs -P 3 -n 3 sh -c 'python3 -I tools/str2ds.py "$0" "$1" --fps "$2" > /dev/null'
+LEON=build/disc1/PL0/ZMOVIE
+for m in OPN1STC:opn1:15:OPN1STL:opn1 OPN2NDC:opn2:15:OPN2NDRL:opn2r OPN2NDRC:opn2r:15:OPN2NDL:opn2 \
+         R108C:r108l:10:R108L:r108l R408:r409:10:R409:r409 R700C:r700l:10:R703L:r703l \
+         R703C:r703l:10:R700L:r700l R704C:r704l:10:R704L:r704l; do
+    echo "$m" | tr ':' ' ' | while read -r src name fps other base; do
+        src="$DISC/PL1/ZMOVIE/$src.STR.raw2352"
+        [ -f "$src" ] && echo "$src $OUT/movie/$name.bin $fps $LEON/$other.STR.raw2352 build/ds/movie/$base.bin"
+    done
+done | xargs -P 4 -n 5 sh -c 'python3 -I tools/str2ds.py "$0" "$1" --fps "$2" --base "$3" "$4" > /dev/null'
+src="$DISC/PL1/ZMOVIE/R204C.STR.raw2352"
+[ -f "$src" ] && python3 -I tools/str2ds.py "$src" $OUT/movie/r204l.bin --fps 10 > /dev/null
 
-# what is spoken (whisper.cpp, as in build_assets.sh); the movies shown from Leon's disc keep his lines
+# what is spoken (whisper.cpp, as in build_assets.sh); a movie with the sound of one of Leon's gets its lines
 mkdir -p $OUT/subs
 python3 -I tools/subs2ds.py $OUT $OUT/subs/subs.txt build/claire/subs_work
 
