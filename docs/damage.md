@@ -219,6 +219,34 @@ NORMAL, 3-4 on EASY. A hit kills as soon as the HP drop **below 0**:
      counts the hit; the normal flinch `0x80105378` does the same standing).
    Burning is the HP loss every 8 frames from the walking routine.
 
+   **Acid (`FUN_80106250`, observed):** `+0x21a | 0x1800`. Fumes (core effect 4 sub `0xf`) at the
+   chest (6000), part 12 and part 3 (4000 each, not where the part is off); the parts' colours
+   become 40 40 1e (0, 1, 8), 50 50 28 (2, 5) and 60 60 32 (9, 12). Called by the recoil (near
+   box: hit table rows 9-11 at `0x8010c8a8` + 36 each, all `0x80105b00`), on the ground, by a
+   crawler's hit and by a killing hit; the middle and the far box only bend it. While `0x1000` is
+   set the chase and the lunge turn it by 64 - `rand` / 2 every frame, and it loses 1 HP every 8
+   frames without the burning one's quicker pace. At 200 damage from near no zombie (at
+   most 143 HP) lives to reel and lose an arm; what sways is one hit on the ground from farther
+   off (50 or 10 damage), when it is up again.
+   - First recoil (`0x80105d50`), half the time: a forearm and its hand (parts 10-11, flag
+     `0x20`; or 13-14, `0x40`, which clears `0x20`) **melt** for 50 frames, gain 5, fumes 3000 / 2000.
+   - Death by acid (`0x80108660`), half the time: the head melts, 30 frames, gain 10, fumes 4000;
+     such a one does not crawl on (`0x80108890`).
+   - **Melting (part flag `0x10`):** `0x800282dc` adds the gain (part `+0x9c`, `+0x9d`) to `+0x98`
+     (triangles) and `+0x9a` (quads) while the counter `+0x9e` runs; with its bit 15 set the part
+     then drops off, 30 faster a frame, and is gone at the first touch of the floor (`0x80028098`).
+     `0x8002cf24` / `0x8002d294` draw each polygon's first corner that much lower in the room, not
+     below the floor.
+
+   **Grenade and rocket (observed):** `FUN_8010634c` leaves two flames (chest 10000, hips 5096,
+   both 200 up) and the charred colours, but no status `0x80`: no HP loss, no quicker pace. The
+   grenade does it on the ground and when it kills, the rocket when it kills from near. Tables for
+   9 / 17, near box: the legs zone `0x80107378` (legs off, alive or dead); dead otherwise
+   `0x80108b2c`: the rocket tears off head and arms, the grenade a quarter of the time
+   (`0x80108c34`), else it throws the zombie back (`0x80109550`), as the rocket does from the middle.
+   **DS:** `weapon_burns`, `zombie_acid`, `acid_arm`, `acid_dies`, `zombie_melts`, `melt_tick`,
+   `melt_list`, `grenade_burns`, `burn_drain`; the melting moves with the game's ticks.
+
    **Burning (`FUN_80106068`, observed):** status `+0x10e | 0x80`, `+0x21a | 0x800`. Three
    flames follow its parts (`FUN_8001b8fc` with the part's matrix; core effect 5 sub 3, which
    loops): by `rand & 1` the chest (parameter 10000, offset 0/200/0), the head (5000) and the

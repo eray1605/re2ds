@@ -442,7 +442,7 @@ This is why a missing character (e.g. the partner before this session) freezes s
   bank (CORE00), door banks.
 - `music.c`: sequencer for the BGM files, room table (`music_table_*`), 8-bit instruments.
 - Voices: `xa2ds.py` per stage (`VOICE0s.XAS`), `voice_play(kind, n)`.
-- `movie.c`: RMV3 files (groups of up to 30 frames with one palette: a key frame, then only the changed 8x8 tiles; `tools/rmvdelta.c`) at 15/10 fps, audio ring buffer, TickTask clock; still plays RMV1/RMV2.
+- `movie.c`: RMV3 files (groups of up to 30 frames with one palette: a key frame, then only the changed 8x8 tiles; `tools/rmvdelta.c`) at 15/10 fps, audio ring buffer, TickTask clock; RMV4 (Claire's) takes the pictures both discs have from Leon's file; still plays RMV1/RMV2.
 
 ### 4.10 Doors, effects, room objects
 
@@ -481,7 +481,7 @@ picture reloads afterwards); the font is libnds' 8 x 8 squeezed to 6 columns. De
 | `_sets.bin` | `model/emXX_sets.bin` | u8 count, u16 first animation per set |
 | RBS2 | `sound/*.bin` | sound banks |
 | RMU3, RMU4 | `music/*.bin` | music: MAIN, SUB (format 1 = 8-bit) |
-| RMV3 (RMV1/RMV2) | `movie/*.bin` | movies: key frames + tile deltas, 8-bit audio (older: whole frames) |
+| RMV3, RMV4 (RMV1/RMV2) | `movie/*.bin` | movies: key frames + tile deltas, 8-bit audio (RMV4: with parts of another movie's file; older: whole frames) |
 | RIT1 | `menu/items.bin` | icons, palette, portrait, item names |
 | RMP1 | `menu/maps.bin` | 20 map pages: table, 137 pieces (16 bytes), LZ77 images |
 | RSV1 | `re2ds.sav` | save slots |
@@ -554,7 +554,7 @@ tools/build_assets.sh <extracted disc dir> [ROOM1000 ROOM1010 ...]
 | YOU DIED | `die2ds.py` | DIED00.DIE | `die/died00.bin`, `die/died00_snd.bin` |
 | ending | `ending2ds.py` | ENDING.BIN, END00.TIM, END10-14.TIM | `ending/pic0..4.bin`, `ending/text.bin` |
 | voices | `xa2ds.py` | STAGEn.BIN + VOICE0n.XAS.raw2352 | `voice/*` |
-| movies | `str2ds.py --fps` | *.STR.raw2352 | `movie/*.bin` (15 fps opening, 10 fps in-game, to fit 512 MB) |
+| movies | `str2ds.py --fps [--base]` | *.STR.raw2352 | `movie/*.bin` (15 fps opening, 10 fps in-game, to fit 512 MB) |
 
 The `Makefile` picks up `build/icon.bmp` as `GAME_ICON` if it exists (path built from the
 Makefile's own directory: `_ICON := $(dir $(abspath $(firstword $(MAKEFILE_LIST))))build/icon.bmp`),
@@ -596,6 +596,7 @@ DS screen; only host tests. **Host tests run the real engine C files with stubbe
 |---|---|---|
 | `script_host.c` | `cc -O1 -g -fsanitize=undefined -Isource tests/script_host.c -o build/script_host` | `build/script_host $(ls nitrofiles/room/room????.bin)` (not `room*0.bin`: that also matches the `_rbj_e0.bin` files, counted as "bad header") — runs every room's scripts, reports unknown opcodes, hangs, out-of-range access. `SHOW_SPAWNS=1` prints sce_em_set, `AOTS=1` every AOT (type, data bytes), `ITEMS=1` the item AOTs. |
 | `enemy_host.c` | `cc -O1 -g -fsanitize=undefined -Itests/stubs -Isource tests/enemy_host.c source/script.c source/enemy.c source/plc.c -o build/enemy_host -lm` | one room's enemies vs a fake Leon. Env: `PREFLAGS=4:0x89` (flags before the room script), `SHOVE` (Leon stays where he is pushed), `TICKS` (default 100), `PX`/`PZ`/`PY` (Leon position), `NOISE` (from tick `NOISE_AT` on), `SHOOT` (Leon shoots every 15 ticks), `MASH` (button mashing when grabbed), `TRACE` (per-tick enemy dump with y and surface, sounds, blood), `ZONES=nitrofiles/room/room1020_blk.bin`, `WALLS` (use room collision; the lickers' wall crawl reads the boxes always), `EVENT=n` (start event function n at tick 5, e.g. `EVENT=3` lets the arms of room 205 out), `MEMBERS=tick:slot:member:value,...`, `LOOK=<Leon's facing>` (what his head turns to, every 45 ticks), `ROCKET=tick` (the rocket launcher is fired at the second tyrant), `SPAWN=slot:type:flags:x:y:z:dir,...` (an enemy the script only sets behind flags, e.g. room 10A's wall licker `0:0x22:0x0101:-27000:-3000:-12400:1024`), `FLAGS=array:bit,...` (set after the room's init, e.g. `1:3` for the partner following), `PARTNER_HP` (her kept health, 0 at a new game), `PLAYED=14` (Ada is played: the enemies of CDEMD2), `SHOOT_UNTIL` (no more shots from that tick on), `SPARE` (Leon's health by main.c's rule: a first hit that would kill by 14 or less leaves him 0, for the enemies that bite his head off then), `PDIR` (Leon's facing, DS units), `PMOVE=from:to:vx:vz` (Leon walks that much a tick in those ticks, facing that way), `USE=tick:item[:aot]` (the item USEd at that tick: variable 2, and variable 0 = the AOT; e.g. `USE=20:0x2f:2` lights room 206's fireplace). |
+| `movie_host.c` | see the file's head | a movie unpacked as `movie.c` does, against the disc's pictures |
 | `roomfx_host.c` | see the file's head | runs every effect of a room: starts, moves, ends, stays inside its data |
 | `save_host.c` | see the file's head | the power goes at every step of a save; the slots must be the old or the new ones |
 | `player_host.c` | see the file's head | Leon to Ada and back at the doors, with a save in between; the clothes of 208 |

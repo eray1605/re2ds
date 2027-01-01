@@ -115,6 +115,10 @@ int main(int argc, char **argv)
         script_set_var(VAR_PLAYER_TYPE, getenv("PLAYER") ? atoi(getenv("PLAYER")) : 0);        // 14 Ada
         if (getenv("SCENARIO"))
             flag_set(1, 1, atoi(getenv("SCENARIO")));
+        if (getenv("CLAIRE"))
+            flag_set(1, 0, atoi(getenv("CLAIRE")));
+        for (int i = 0; getenv("KEPT") && i < 64; i++) // KEPT: what scenario A left (flags 0x1d), as bits
+            flag_set(0x1D, i, (int)(strtoull(getenv("KEPT"), NULL, 0) >> i & 1));
         script_room_enter(&room);
         int unknown_after_init = script_unknown_ops;
         int aot_count = 0, doors = 0;

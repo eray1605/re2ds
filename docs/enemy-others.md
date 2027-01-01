@@ -1340,7 +1340,9 @@ slot `0xff` object.
 back. In all rooms of Leon's disc: flag `0x400` only on Ada, and on Sherry (`0x45`, room 504) if flag 1:0
 is set (Claire); all 110 `plc_ret` are on Leon; the 8 `splc_ret` (216, 304, 40E, 500, 503, 504, 505) are on
 the partner; member 2 of a person is only written in 202 (0, with type `0x1e`: Marvin the zombie).
-Sherry's own routine (`0x8005f3ec`, types `0x45` / `0x4f`) is not ported.
+Sherry has a routine of her own (types `0x45` / `0x4f`), section 17b.
+The init also sets flag 1:3 with `0x400` and clears it without, for types `0x41`, `0x43`, `0x45`, `0x4f`
+(`0x80058f64`; `person_new`).
 
 **Enemies** (`FUN_80060d18`, every frame): the three nearest she sees (alive, no `0xc000` in
 `obj+0x10e`, line of sight between the heads) with their distances (`0x800cf198..`,
@@ -1539,6 +1541,40 @@ to, x / z; bit 0 of the first starts it) and later waits until the embryo's z is
 
 **DS**: `chest_tick`, `embryo_scene`, `chest_shape` in `enemy.c`; `emXX_chest.bin` from
 `tools/em2ds.py` (its docstring has the layout).
+
+### 17b. Sherry as the partner (`0x45`, `0x4f`)
+
+`0x8005f3ec`, ported as `girl_follow` in `enemy.c`. Enemies, modes, zone paths, the sidestep, the turn to
+the player's face and the spin are Ada's; she never attacks. By the distance to her goal:
+
+| State | What |
+|-------|------|
+| stands | from 1500 on she comes along (turns first when it is not before her); within 200 she looks round at the player (set 1's animations 9 / 11 and the next one held), until it is 400 away |
+| walks | from 2000 on she runs, within 150 she lines up with the player; sidestep when the player runs at her; round an enemy within 1500; 60 ticks blocked: turns to the player |
+| runs | within 1000 she walks; round an enemy within 2000 |
+| left behind | at 8000 she is **afraid** (`obj+0x21c & 0x2000`, `follow_afraid`): crouches (set 0's animation 6) and stays down. The player within 3000 brings her up again (the same backwards); an enemy within 6000 makes her walk, within 5000 run away from it, till it is 7000 away |
+| blocked | 60 ticks: turns about and runs for 15, 30 with an enemy within 3000 |
+
+While she is afraid no door opens for Claire: message 8, "I can't leave Sherry alone" (`0x8004dcfc`, before
+the lock; `enemy_partner_afraid`). Killed, she brings DIED0F.DIE (`enemy_partner_sherry`). In deep water she
+walks a third slower.
+
+**What people wear and hold** (`armed`, `draw_worn`): status `0x800` (Ada `0xc00`) gives types `0x41`, `0x42`
+(Irons), `0x43`, `0x47`, `0x49` mesh 15 for the right hand, the one with a gun. Ada has mesh 16 at her hip
+once flag 3:`0x50` is set (30B); Sherry's pendant is her mesh 15, with flag 4:`0xff` (set in 114, cleared in
+10E and 604). It hangs still, the PS1 lets it swing (`0x80017fe8`). Type `0x4b` has no code of its own.
+**Marvin turns** (`0x4a`, room 202; `0x80059738`, then `0x80059d0c` / `0x8005a0f0` every tick; `marvin_turns`,
+`turn_mesh`, `turn_over` in `enemy.c`). His meshes 15 and 17-22 are parts 13, 8, 12, 14, 9, 10, 11 again
+(table `0x800a03f8`), the same corners with a zombie's skin; 16 is the torn chest every zombie has, 23 the right hand with the gun (status
+`0x800`). Status `0x200` lets one skin fade into the other in 127 ticks and goes out at the end; scenes 3 and
+10 wait for that (they copy it to member `0x1a` and compare). `0x100`, or `0x200` already at his first tick (he
+is met as a zombie), shows the new one at once. The PS1 adds two skins, `0x808080` in all; the DS lays the second
+over the first with alpha 0-30, at equal depth (the hand with the gun has other corners: from half way on
+it lies over the zombie's and fades). Only then do the DS's polygons blend with each other (`render_frame`).
+
+**Body half widths** (`obj+0x9a`, table `0x80011308`): `0x40`, `0x42` 500; the other men 450; the women 350;
+Sherry 250. The one who is played: Leon 450, the women 350, Sherry 250 (`player_half`, main.c `body_half`; at
+walls Leon has 400 here).
 
 ## 18. Birkin G1 (type `0x30`)
 

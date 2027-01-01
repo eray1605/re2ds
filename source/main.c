@@ -69,8 +69,10 @@ static int health_level(void);
 // tools/rbj2ds.py): in room/<rdt>_rbj.bin (the room's player set) they are
 // animations 6..9 when the set has them (rbj_moves).
 enum { RBJ_CLIMB = 6, RBJ_JUMP = 7, RBJ_FALL = 8, RBJ_LAND = 9 };
-static const uint8_t rbj_move_keys[4] = { 50, 15, 20, 20 };
+// Rooms 306 and 405 hold Sherry's instead: she pulls herself up with more trouble
+static const uint8_t rbj_move_keys[2][4] = { { 50, 15, 20, 20 }, { 133, 30, 20, 38 } };
 #define JUMP_FALL_KEY 13    // the jump turns into the fall at frame 0x0E
+#define JUMP_FALL_KEY_SHERRY 25 // ... hers at 0x1A (0x8003bb1c)
 
 #define LEVEL_HEIGHT 1800   // one floor level (0x708): climb and jump height
 #define CLIMB_REACH 700     // probe distance in front of Leon for climb / jump boxes
@@ -86,6 +88,8 @@ static const uint8_t rbj_move_keys[4] = { 50, 15, 20, 20 };
 #define TURN_PER_FRAME(t) ((t) * 8 * GAME_HZ / DS_HZ)
 
 #define PLAYER_RADIUS 400
+// obj+0x90 / 0x9a by who is played (0x80039378): Leon 450 (the walls ask with 400 here), the women 350, Sherry 250
+static int body_half(int leons);
 #define DOOR_REACH 620      // action button probe distance in front of Leon
 #define FADE_STEPS 8        // frames per fade (brightness 0 -> -16)
 
@@ -119,7 +123,7 @@ static char bg_prefix[16];    // e.g. "room10a"
 static Model leon;
 static void *room_zones;             // the room's path zones (may be absent)
 static Model rbj;                   // the room's animations for Leon (special moves, cutscenes)
-static int rbj_moves;                // rbj holds climb / jump / fall / land
+static int rbj_moves;                // rbj holds climb / jump / fall / land: 1 the grown-ups', 2 Sherry's
 // The room's object models (items lying around, ...: tools/obj2ds.py), placed
 // by obj_model_set; index = the model's number in the room
 #define MAX_OBJECTS 32
@@ -1746,9 +1750,14 @@ static int load_room(int stage, int id)
         asset_free(rbj.data);
         rbj.data = NULL;
     }
-    rbj_moves = rbj.data && rbj.header->num_anims > RBJ_LAND;
-    for (int k = 0; rbj_moves && k < 4; k++)
-        rbj_moves = rbj.anims[RBJ_CLIMB + k].count == rbj_move_keys[k];
+    rbj_moves = 0;
+    for (int who = 0; who < 2 && rbj.data && rbj.header->num_anims > RBJ_LAND; who++) {
+        int k = 0;
+        while (k < 4 && rbj.anims[RBJ_CLIMB + k].count == rbj_move_keys[who][k])
+            k++;
+        if (k == 4)
+            rbj_moves = who + 1;
+    }
     for (int i = 0; i < MAX_ENEMIES; i++) {
         if (i >= RBJ_SLOTS && i != PARTNER_SLOT)
             continue; // no room sets there: spare the file system the misses
@@ -2217,6 +2226,24 @@ static void draw_torn_head(int who, int bone)
     glPopMatrix(1);
 }
 
+// The sixteenth part of the models of Ada and Sherry, no bone's: what Ada has at her hip once flag 3:0x50
+// is set (0x80017dec), Sherry's pendant with flag 4:0xff (0x80017fe8). It hangs still here.
+static void draw_worn(void)
+{
+    int sherry = player.type == PLAYER_SHERRY, n = leon.header->num_bones * leon.header->num_pages;
+    if (!(sherry ? flag_get(4, 0xFF) : player.type == PLAYER_ADA && flag_get(3, 0x50)) ||
+        !leon.lists[0] || (leon.lists[0] - leon.header->off_lists) / 4 < (uint32_t)(n + leon.header->num_pages))
+        return;
+    glPushMatrix();
+    glTranslatef32(sherry ? 8 : 66, sherry ? -429 : -654, 0);
+    for (int p = 0; p < leon.header->num_pages; p++)
+        if (leon.lists[n + p]) {
+            glBindTexture(0, leon_tex[p]);
+            glCallList((const u32 *)((const uint8_t *)leon.data + leon.lists[n + p]));
+        }
+    glPopMatrix(1);
+}
+
 static void draw_bone(int bone)
 {
     const ModelBone *b = &leon.bones[bone];
@@ -2241,6 +2268,8 @@ static void draw_bone(int bone)
         light_tofu(), tint = 1;
     if (bone != NECK_BONE || !torn_head.on)
         draw_bone_lists(bone);
+    if (!bone)
+        draw_worn();
     if (tint)
         game_light_part(NULL);
     game_draw_attached(0, bone);
@@ -2577,8 +2606,10 @@ static void die_orbit_start(void)
 static void die_load_picture(void)
 {
     char path[32]; // table 0x801931cc: Hunk and To-fu have their own
-    snprintf(path, sizeof(path), "nitro:/die/died%02x.bin",
-             player.type == PLAYER_HUNK || player.type == PLAYER_TOFU || player.type == PLAYER_SHERRY ? player.type : game_claire());
+    int who = player.type == PLAYER_HUNK || player.type == PLAYER_TOFU || player.type == PLAYER_SHERRY ? player.type : game_claire();
+    if (die.partner && enemy_partner_sherry()) // killer 15; Ada's is Leon's own (0x800609f0)
+        who = PLAYER_SHERRY;
+    snprintf(path, sizeof(path), "nitro:/die/died%02x.bin", who);
     pan_free();
     died_load(path, mask_tex);
 }
@@ -2989,14 +3020,13 @@ static void render_frame(void)
     setup_projection(cam);
     find_carriers();
     // Translucent polygons blend with the background layer (REG_BLDCNT); the free camera has none
-    // behind it, so there they do among themselves and with black.
-    if (die.step >= DIE_ORBIT) {
+    // behind it, so there they do among themselves and with black. While one skin of Marvin's fades into
+    // the other they do both.
+    if (die.step >= DIE_ORBIT || enemy_skin_fades())
         glEnable(GL_BLEND);
-        glClearColor(0, 0, 0, 31);
-    } else {
+    else
         glDisable(GL_BLEND);
-        glClearColor(0, 0, 0, 0);
-    }
+    glClearColor(0, 0, 0, die.step >= DIE_ORBIT ? 31 : 0);
     bars_draw();
     // Textures are modulated with the vertex colour: white but for the death.
     model_colour();
@@ -3075,6 +3105,12 @@ static int floor_of(int32_t y)
 {
     int f = (-y - FLOOR_HEIGHT / 2) / -FLOOR_HEIGHT;
     return f < 0 ? 0 : f > 31 ? 31 : f;
+}
+
+static int body_half(int leons)
+{
+    int t = player.type;
+    return t == PLAYER_SHERRY ? 250 : t == PLAYER_ADA || (t < 10 && (t & 1)) ? 350 : leons;
 }
 
 static int player_floor(void) { return floor_of(player.y); }
@@ -3358,7 +3394,10 @@ static uint32_t player_floors(int32_t x, int32_t z)
 
 static int blocked(int32_t from_x, int32_t from_z, int32_t x, int32_t z)
 {
-    return blocked_for(BOX_PLAYER, player_floors(x, z), from_x, from_z, x, z) || stairs_stop(from_x, from_z, x, z);
+    box_radius = body_half(PLAYER_RADIUS);
+    int b = blocked_for(BOX_PLAYER, player_floors(x, z), from_x, from_z, x, z) || stairs_stop(from_x, from_z, x, z);
+    box_radius = PLAYER_RADIUS;
+    return b;
 }
 
 // Height on slopes and stairs. A slope's bottom is the floor below its top.
@@ -7029,6 +7068,10 @@ static void use_door(const Aot *a)
 
     if (player.on_object >= 0) // 0x8004dce8: not while he stands on an object
         return;
+    if (flag_get(1, 0) && enemy_partner_afraid()) { // 0x8004dcfc, system message 8
+        game_show_message("I can't leave\nSherry alone.");
+        return;
+    }
     // key id = 0x80 | lock number (shared by both sides of the door), key type
     // = item that opens it; 0xFE the side a door is unlocked from without one,
     // 0xFF the side it is only locked on (0x8004dcbc).
@@ -7456,7 +7499,7 @@ static void move_forward(int32_t dist)
 // on with PLD move 7, then walks move 8 while up is held and the object
 // gives way (room sound 4 on its key 1), and lets go with move 7 backwards
 // (room sound 0).
-#define CHAR_HALF 450
+#define CHAR_HALF body_half(450)
 #define CHAR_HEIGHT 900
 #define BOX_OBJECT 0x4000       // RoomBox.flag: stops the room objects
 #define PLD_PUSH_START 7
@@ -8053,9 +8096,10 @@ static int crate_jump(void)
         if (k != player.on_object && object_box(k, &o) && object_touches(&o, x, base, z, CHAR_HALF))
             return 0;
     int floor = base / FLOOR_HEIGHT;
-    if (blocked_for(BOX_PLAYER, 1u << (floor < 0 ? 0 : floor > 31 ? 31 : floor), player.x, player.z, x, z))
-        return 0;
-    return 1;
+    box_radius = body_half(PLAYER_RADIUS);
+    int wall = blocked_for(BOX_PLAYER, 1u << (floor < 0 ? 0 : floor > 31 ? 31 : floor), player.x, player.z, x, z);
+    box_radius = PLAYER_RADIUS;
+    return !wall;
 }
 
 // What he falls on from height y: a room box's top, the ground, or an object (FUN_8004c348's
@@ -9392,7 +9436,7 @@ static void fall_tick(void)
         player.key = 4;
         leon_step(room_bank, floor_sound());
     } else { // 0x80033224, on the floor he is falling through
-        push_out(&player.x, &player.z, 1 << 24, 1 << 24, PLAYER_RADIUS, player.y / FLOOR_HEIGHT * FLOOR_HEIGHT,
+        push_out(&player.x, &player.z, 1 << 24, 1 << 24, body_half(PLAYER_RADIUS), player.y / FLOOR_HEIGHT * FLOOR_HEIGHT,
                  BOX_PLAYER);
     }
     check_camera_switch();
@@ -9419,14 +9463,17 @@ static void special_move_tick(void)
             break;
         }
         player.key++;
+        if (player.type == PLAYER_SHERRY && player.key == 57 && (rand() & 3)) // 0x8003b8c8: she
+            player.key = 86; // hangs there and gathers her strength only one time in four
         special_root_motion(prev, player.key, 1);
         break;
     case ST_JUMP:
-        if (last || player.key >= JUMP_FALL_KEY) {
+        if (last || player.key >= (player.type == PLAYER_SHERRY ? JUMP_FALL_KEY_SHERRY : JUMP_FALL_KEY)) {
+            int sherry = player.type == PLAYER_SHERRY; // 0x8003bb84
             player.state = ST_FALL;
-            player.fall_speed = 5;
-            step_forward(1000);
-            player.y += 550;
+            player.fall_speed = sherry ? 3 : 5;
+            step_forward(sherry ? 600 : 1000);
+            player.y += sherry ? 150 : 550;
             set_special_anim(RBJ_FALL);
             fall_tick();
             break;
@@ -9501,8 +9548,8 @@ static void try_special_move(uint32_t pressed)
 {
     if (!(pressed & KEY_A) || player.state >= ST_CLIMB)
         return;
-    if (!rbj_moves)
-        return; // this room has no climb animations
+    if (rbj_moves != (player.type == PLAYER_SHERRY ? 2 : 1))
+        return; // this room has no climb animations for this character
     const RoomBox *b = box_in_front(SHAPE_CLIMB_UP);
     int crate = b ? -1 : object_to_climb();
     if (crate >= 0) { // FUN_80035148: onto a crate (0x800c79d8 = the object)
