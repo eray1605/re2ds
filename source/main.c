@@ -6406,25 +6406,27 @@ static void map_draw(int page, int here)
 }
 
 // The player's marker: an arrow where he stands, pointing where he looks. The PS1 has one too, 12 x 12 dots
-// in eight directions, at ((x + 28000) / 450 + mx, my - (z + 28000) / 450) (0x800696a8). Here it turns
-// smoothly and has the map's 4/5. Only its own small square is drawn anew when he moves; what lies under
+// in eight directions, at ((x + 28000) / 450 + mx, my - (z + 28000) / 450) (0x800696a8). Here it is
+// smaller, so that it hides no small room; between the eight it would not be clear where it points. Only its own small square is drawn anew when he moves; what lies under
 // it is kept, so it also works while the map's own buffers are lent out (spare_memory).
-#define MARK_R 7                // half its square
+#define MARK_R 5                // half its square
 #define MARK_SIZE (2 * MARK_R + 1)
 #define MARK_CENTRE 11          // in half dots: the middle of the PS1's 12 x 12, less what it rounds off
 static struct {
-    int on, x, y, dir;          // its middle on the screen, its direction in 64 steps
+    int on, x, y, dir;          // its middle on the screen, its direction in eight steps
     uint8_t under[MARK_SIZE][MARK_SIZE];
 } mark;
 
-// its colour at (x, y) from the middle, 0 none: a dart with a notch, in sixteenths of a dot
+// its colour at (x, y) from the middle, 0 none: a dart with a dark edge, in sixteenths of a dot
 static int mark_dot(int x, int y, int c, int s)
 {
     int along = (x * c + y * s) >> 8, side = abs(y * c - x * s) >> 8;
-    int edge = ((88 - along) * 103 - side * 237) >> 8; // 5.5 dots ahead, its sides
-    int notch = ((along + 32) * 181 + side * 181) >> 8; // 2 dots behind, open to the back
+    int edge = ((58 - along) * 100 - side * 236) >> 8; // its sides, from the tip 3.6 dots ahead
+    int notch = ((along + 14) * 181 + side * 181) >> 8, back = along + 44;
     int in = edge < notch ? edge : notch;
-    if (in < -16)
+    if (back < in)
+        in = back;
+    if (in < -14)
         return 0;
     return in < -4 ? MARK_OUTLINE : in >= 8 ? 15 : 6 + (in + 4) * 9 / 12; // greys
 }
@@ -6483,7 +6485,7 @@ static void mark_copy(int x0, int y0, int w, int h, uint8_t *box, int to_screen)
 
 static void mark_square(uint8_t *box, int w, int x0, int y0, int restore)
 {
-    int c = cosLerp(mark.dir * 512) >> 4, s = sinLerp(mark.dir * 512) >> 4;
+    int c = cosLerp(mark.dir * 4096) >> 4, s = sinLerp(mark.dir * 4096) >> 4;
     for (int j = 0; j < MARK_SIZE; j++)
         for (int i = 0; i < MARK_SIZE; i++) {
             uint8_t *o = &box[(mark.y - MARK_R + j - y0) * w + mark.x - MARK_R + i - x0];
@@ -6506,7 +6508,7 @@ static void map_marker(int fresh)
         mark.on = 0;
     static int32_t was_x, was_z;
     static int was_dir, was_key;
-    int dir = ((player.dir + 256) & 32767) >> 9, key = mapv.drawn << 8 ^ mapv.shown_page << 16 ^ mapv.hint << 24 ^ cur_room;
+    int dir = ((player.dir + 2048) & 32767) >> 12, key = mapv.drawn << 8 ^ mapv.shown_page << 16 ^ mapv.hint << 24 ^ cur_room;
     if (!fresh && player.x == was_x && player.z == was_z && dir == was_dir && key == was_key)
         return; // nothing has moved
     was_x = player.x, was_z = player.z, was_dir = dir, was_key = key;

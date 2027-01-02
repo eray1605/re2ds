@@ -451,10 +451,10 @@ This is why a missing character (e.g. the partner before this session) freezes s
 - Colours are our own (the PS1 makes its CLUTs at run time). Pixel values in pieces are kinds:
   1 floor, 4 walls, 2/3/5 stairs/furniture, 8 doors, 14 a landing (a guess), 15 highlights.
 - Y turns to the next page with a visited room or a found map (`map_live`).
-- `map_marker`: the player's place and direction, live. The place is the PS1's (`0x800696a8`): the upper left
+- `map_marker`: the player's place and direction (eight, as on the PS1), live. The place is the PS1's (`0x800696a8`): the upper left
   corner of its 12 x 12 marker is at ((x + 28000) / 450 + mx, my - (z + 28000) / 450). Every arrival point of the
   doors but four then lies in its room's piece (21B, 504, 60E reach farther: `mark_inside` takes the nearest dot).
-  Only its 15 x 15 dots are drawn anew when he moves (0.4 ms in melonDS), with what was under them kept,
+  Only its 11 x 11 dots are drawn anew when he moves (0.2 ms in melonDS), with what was under them kept,
   so it needs none of the map's buffers. It ends above the subtitles' box (`MENU_SUB_Y`), hence `MAP_BOTTOM`.
 - A room with a page per floor (112, 400, 401, 403, 603): the map follows the stairs (`mapv.own`).
 
