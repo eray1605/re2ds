@@ -1403,7 +1403,7 @@ static void fx_tick_one(Instance *n)
         fx_end(n);
         return;
     }
-    // (nothing of the engine's own ends or bounces: enemy.c / main.c move them)
+    // (nothing of the engine's own ends or bounces: enemies/ and main.c move them)
     if (!n->held)
         run(n, r->b);
     if (!n->active)

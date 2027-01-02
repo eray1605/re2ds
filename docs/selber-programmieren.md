@@ -162,14 +162,14 @@ x << 4        // 4 Bits nach links = mal 16
 (x >> 8) & 0xF   // die Bits 8..11 als Zahl 0..15 herausholen
 ```
 
-Beispiel aus `source/enemy.c`:
+Beispiel aus `source/enemies/licker.c`:
 
 ```c
-e->airborne = ((e->flags >> 8) & 0xF) != 0;
+int at = (e->flags >> 8) & 0xF;
 ```
 
 Die Spawn-Flags des Lickers im Raum 2040 sind `0x4510`. `>> 8` ergibt `0x45`,
-`& 0xF` ergibt `5`, also „nicht 0“ → der Licker startet in der Luft (an der Decke).
+`& 0xF` ergibt `5`, also „nicht 0“ → der Licker startet nicht am Boden.
 Und `e->flags & 0x4000` prüft Bit 14: „von einem Skript gesteuert“.
 
 Übe das, bis du es im Kopf kannst. Ein Taschenrechner im „Programmierer“-Modus (macOS:
@@ -276,7 +276,7 @@ e.hp = 80;
 e.state = 1;
 ```
 
-Die echte `Enemy`-Struktur steht in `source/enemy.c` und hat Dutzende Felder. Hinter
+Die echte `Enemy`-Struktur steht in `source/enemies/state.h` und hat Dutzende Felder. Hinter
 vielen steht als Kommentar, wo das Feld im PS1-Speicher liegt, z. B.
 `int16_t hp; // obj+0x156`. Das ist die Brücke zum Reverse Engineering (Teil 8).
 
@@ -329,8 +329,8 @@ Beispiel: `source/roomfx.h` deklariert `void roomfx_tick(void);`, `source/main.c
 `source/roomfx.c`.
 
 Wenn eine Datei etwas von einer anderen braucht, die sie nicht einbinden soll (z. B.
-`enemy.c` will einen Sound abspielen, der Sound-Code steht aber in `main.c`), benutzt
-re2ds **Rückruf-Funktionen** mit dem Präfix `game_`: `enemy.c` ruft
+`licker.c` will einen Sound abspielen, der Sound-Code steht aber in `main.c`), benutzt
+re2ds **Rückruf-Funktionen** mit dem Präfix `game_`: der Gegner ruft
 `game_enemy_sound(...)`, und `main.c` implementiert sie. Das hält die Teile getrennt und
 erlaubt die Host-Tests (Teil 4.3), die eigene, einfache `game_`-Funktionen mitbringen.
 
@@ -352,8 +352,8 @@ printf("flags=%04x\n", flags);               // %x hex, 04 = 4 Stellen mit Nulle
 printf("name=%s\n", "Leon");                 // %s Text
 ```
 
-Auf dem DS erscheint `printf` auf dem unteren Bildschirm (siehe `print_status` in
-`source/main.c`, SELECT öffnet das Menü). In den Host-Tests erscheint es im Terminal.
+In den Host-Tests erscheint `printf` im Terminal. Auf dem DS braucht es eine Textkonsole; das Spiel
+öffnet sie nur bei einem schweren Fehler (`fatal` in `source/main.c`).
 
 ### 2.13 Speicher
 
@@ -436,7 +436,7 @@ make DEVKITPRO=/opt/devkitpro DEVKITARM=/opt/devkitpro/devkitARM
 ```
 
 Am Ende steht `built ... re2ds.nds`. Steht dort `error:`, lies die **erste** Fehlermeldung –
-sie nennt Datei und Zeile, z. B. `source/enemy.c:2150:5: error: ...`. Spätere Fehler sind
+sie nennt Datei und Zeile, z. B. `source/enemies/dog.c:215:5: error: ...`. Spätere Fehler sind
 oft nur Folgefehler.
 
 Dann `re2ds.nds` in melonDS öffnen. Im Spiel: SELECT öffnet das Raum-Menü und den
@@ -451,7 +451,7 @@ Die Tests stehen in `tests/`. Sie bringen eigene, einfache Versionen der
 **Gegner simulieren** (`tests/enemy_host.c`):
 
 ```bash
-cc -O1 -Itests/stubs -Isource tests/enemy_host.c source/script.c source/enemy.c source/plc.c -o build/enemy_host -lm
+cc -O1 -Itests/stubs -Isource tests/enemy_host.c source/script.c source/enemy.c source/enemies/*.c source/plc.c -o build/enemy_host -lm
 ```
 
 ```bash
@@ -482,7 +482,7 @@ Position x/z, Richtung.
 **Zwischensequenzen simulieren** (`tests/cutscene_host.c`):
 
 ```bash
-cc -Itests/stubs -Isource tests/cutscene_host.c source/script.c source/enemy.c source/plc.c -o build/cutscene_host -lm
+cc -Itests/stubs -Isource tests/cutscene_host.c source/script.c source/enemy.c source/enemies/*.c source/plc.c -o build/cutscene_host -lm
 ```
 
 ```bash
@@ -497,7 +497,7 @@ Filme, Leons Bewegungen und Gegner.
 usw. als `runtime error:` mit Datei und Zeile:
 
 ```bash
-cc -O1 -g -fsanitize=undefined -Itests/stubs -Isource tests/enemy_host.c source/script.c source/enemy.c source/plc.c -o build/enemy_host_ub -lm
+cc -O1 -g -fsanitize=undefined -Itests/stubs -Isource tests/enemy_host.c source/script.c source/enemy.c source/enemies/*.c source/plc.c -o build/enemy_host_ub -lm
 ```
 
 (`-fsanitize=address` hängt in dieser Umgebung leider – nimm `undefined`.)
@@ -527,9 +527,10 @@ cc -O1 -g -fsanitize=undefined -Isource tests/script_host.c -o build/script_host
 
 | Datei | Zeilen ca. | Was darin passiert |
 |-------|-----------:|--------------------|
-| `source/main.c` | 3800 | Hauptschleife, Leon (Laufen, Zielen, Schießen, Nachladen), Kamera, Kollision, Räume laden, Türen, Inventar, Debug-Anzeige, alle `game_`-Rückrufe |
-| `source/enemy.c` | 5500 | alle Gegner: Zombies, Hunde, Licker, Krähen, Spinnen, Tyrant, Birkin … |
-| `source/script.c` | 900 | Interpreter der Raumskripte (SCD-Opcodes) |
+| `source/main.c` | 10000 | Hauptschleife, Leon (Laufen, Zielen, Schießen, Nachladen), Kamera, Kollision, Räume laden, Türen, Inventar, Debug-Anzeige, alle `game_`-Rückrufe |
+| `source/enemy.c` | 500 | was für alle Gegner gleich ist: erscheinen, ein Tick, Raumstart |
+| `source/enemies/` | 29000 | eine Datei pro Gegner (`zombie.c`, `dog.c`, `licker.c` …) und pro gemeinsamer Aufgabe (`move.c`, `grab.c`, `hit.c` …); `kinds.c` listet alle Arten auf |
+| `source/script.c` | 1400 | Interpreter der Raumskripte (SCD-Opcodes) |
 | `source/plc.c` | – | Bewegungen, die Skripte Figuren befehlen („geh dorthin“, Animation X) |
 | `source/music.c` | – | Musik (PS1-Sequenzen nachgespielt) |
 | `source/sound.c` | – | Soundeffekte abspielen |
@@ -797,14 +798,14 @@ Code-Verständnis, hat das Video recht.
 
 **Meldung:** „Der Licker schwebt nach unten statt zu fallen.“
 
-1. In `enemy.c` gesucht, was mit `airborne` passiert: `e->y += 120;` pro Tick –
+1. In den Gegner-Dateien gesucht, was mit `airborne` passiert: `e->y += 120;` pro Tick –
    gleichmäßig, also „schweben“.
 2. Im PS1-Code die Zustände 16/17 des Lickers gelesen (Ausschnitt in 8.3):
    Geschwindigkeit wächst jeden Tick um 72 → beschleunigtes Fallen. Dazu Animation
    `0x12` (loslassen), `0x13` (fallen/landen) und Sound 2 beim Aufprall.
 3. Welche Variante setzt Raum 2040? Flags `0x4510`: `& 3` = 0 → Zustand 16 (loslassen,
    dann fallen).
-4. Neue Funktion `licker_drop()` geschrieben, mit `enemy_host` geprüft
+4. Das Fallen neu geschrieben (heute `licker_hang` in `enemies/licker.c`), mit `enemy_host` geprüft
    (`MEMBERS=10:1:0x17:1 TRACE=1`): Animation 18, dann 19, Landung nach ~11 Ticks.
 
 **Lehre:** „Sieht komisch aus“ heißt oft: Eine Bewegung ist linear statt beschleunigt,
@@ -864,7 +865,7 @@ git diff
 ```
 
 ```bash
-git add source/enemy.c docs/enemy-others.md
+git add source/enemies/licker.c docs/enemy-others.md
 ```
 
 ```bash
@@ -885,7 +886,7 @@ Repos); darunter, warum, und welche PS1-Adresse es belegt.
 Wenn etwas schiefgeht:
 
 ```bash
-git restore source/enemy.c
+git restore source/enemies/licker.c
 ```
 
 (verwirft deine ungespeicherten Änderungen an der Datei – vorsichtig!)
@@ -904,10 +905,10 @@ Mach sie der Reihe nach. Jede baut auf der vorherigen auf.
 
 1. **Bits:** Was ist `(0x4510 >> 8) & 0xF`? Was ist `0x4510 & 3`? Was ist
    `0x4510 & 0x4000`? (Lösung: 5, 0, 0x4000)
-2. **printf:** Füge in `print_status` (`source/main.c`) eine Zeile hinzu, die Leons
-   Blickrichtung in Grad zeigt: `player.dir * 360 / 32768`. Bauen, ansehen, wieder
-   entfernen.
-3. **Konstante ändern:** Setze in `enemy.c` `LICK_GRAVITY` testweise auf 20 und
+2. **printf:** Füge in `enemy_debug_print` (`source/enemies/debug.c`) eine Zeile hinzu, die die
+   Blickrichtung eines Gegners in Grad zeigt: `e->dir * 360 / 32768`. `enemy_host` bauen,
+   mit `TRACE=1` ansehen, wieder entfernen.
+3. **Konstante ändern:** Setze in `enemies/licker.c` `LICK_GRAVITY` testweise auf 20 und
    beobachte im `enemy_host` (`MEMBERS=10:1:0x17:1 TRACE=1 TICKS=60`), wie viel später
    der Licker landet. Danach zurücksetzen.
 4. **Skript lesen:** Zerlege `ROOM1000.RDT` und finde alle `sce_em_set`. Wie viele Zombies
@@ -925,7 +926,7 @@ Mach sie der Reihe nach. Jede baut auf der vorherigen auf.
 
 ```
 Bauen:        make DEVKITPRO=/opt/devkitpro DEVKITARM=/opt/devkitpro/devkitARM
-Gegner-Test:  cc -O1 -Itests/stubs -Isource tests/enemy_host.c source/script.c source/enemy.c source/plc.c -o build/enemy_host -lm
+Gegner-Test:  cc -O1 -Itests/stubs -Isource tests/enemy_host.c source/script.c source/enemy.c source/enemies/*.c source/plc.c -o build/enemy_host -lm
               TRACE=1 TICKS=300 ./build/enemy_host nitro:/room/room1000.bin
 Szene-Test:   TRACE=1 ./build/cutscene_host nitro:/room/roomXXXX.bin <event> [ticks]
 Skript:       python3 -I tools/scd_disasm.py build/disc1/PL0/RDT/ROOMXXXX.RDT

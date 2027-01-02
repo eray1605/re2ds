@@ -26,7 +26,7 @@ Sources as in [player-control.md](player-control.md) and [enemy-zombie.md](enemy
    (`00 01 ff 01 00 01 ff 01 00 01 ff 01 00 ff`), the custom shotgun on 1, 3, 5, 7. Each check
    damages the nearest enemy not locked, and the hit locks it for 15 frames: so the shotguns hit
    up to three / four enemies in a row, the custom magnum three. **DS:** `Weapon.hit_keys`
-   (main.c), `Enemy.hit_lock` (enemy.c).
+   (main.c), `Enemy.hit_lock` (enemies/state.h).
 
 ### Hit check (`0x8003dd8c`, observed)
 
@@ -82,7 +82,7 @@ floor is only hit aimed down, one on the ceiling only aimed up. A zombie on the 
 (`0x80100380`) also cannot be hit aimed straight / up unless it is 1000 / 1500 lower (not for
 the spark shot and the gatling gun).
 
-**DS:** `enemy_hit`, `hit_body`, `shot_boxes`, `shot_zone` (enemy.c), `hit_windows` (hit_tables.h).
+**DS:** `enemy_hit`, `hit_body`, `shot_boxes`, `shot_zone` (enemies/hit.c), `hit_windows` (hit_tables.h).
 
 ### Hits by a box of their own (`FUN_800439f0`, observed)
 
@@ -98,7 +98,7 @@ half its middle, 2 above one and a half (bit 4 only); with `0x40000` 0 on the sa
 | flame (`0x80022b0c`) | -1400–200, 800 | `0x20000` | every tick until it meets something |
 | rocket (`0x8001f0c4`) | -800–800, 800 | `0x30000`, then at the floor `0x20000` | every tick |
 
-**DS:** `enemy_hit_box` (enemy.c), `knife_tick`, `game_flame_hits`, `rocket_tick` (main.c).
+**DS:** `enemy_hit_box` (enemies/hit.c), `knife_tick`, `game_flame_hits`, `rocket_tick` (main.c).
 
 ### What a hit does
 
@@ -413,7 +413,7 @@ clothing, which fits this assignment.
 ## 5. For the DS port
 
 - The damage tables are `source/hit_tables.h` (all types, damage and lock; read from
-  `SLES_009.72`, file offset = address − `0x80010000` + `0x800`); `weapon_hit` in `enemy.c` looks
+  `SLES_009.72`, file offset = address − `0x80010000` + `0x800`); `weapon_hit` in `enemies/hit.c` looks
   them up. The zone damage is still written out in the zombie code.
 - The hit check is the PS1's (section 1), without the hand's height: the aim posture itself picks
   the boxes. The line of sight is a ray against the room's collision boxes.

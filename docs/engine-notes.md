@@ -452,7 +452,7 @@ addresses (`SLES_009.72`, disc 1, Europe). **observed** = in the code as written
   lit from its own place (`0x80026c04`, the part's +0x5c) instead of part 0's: one that has fallen
   off, all 22 of the alligator (`0x801005a4`), parts 1-7 of a zombie whose legs are left standing
   (`0x80106cf8`). The G forms do not: `0x80102014`, `0x80104ffc`, `0x80101b94` set 0x1000 in his and
-  Leon's obj+0, not in a part. **DS:** `lit_apart`, `light_part_alone` (enemy.c), 0.7-1.1 ms a frame
+  Leon's obj+0, not in a part. **DS:** `lit_apart`, `light_part_alone` (enemies/draw.c), 0.7-1.1 ms a frame
   for the alligator. A light set while a part's matrix is current needs the camera's
   (`light_from_camera`): the moth's burning wings had turned the lamps for the rest of its body.
   **DS:** the hardware lights 0-2 per character
@@ -521,7 +521,7 @@ only.
 part 4 (1) or 7 (2) - the ends of the chains 0-1-2-3-4 and 0-1-5-6-7, parts 172 bytes at
 `obj+0x198` - is compared with where it was drawn the frame before and the body moves by the
 difference: the foot stays put. Room 114's zombie walks forward this way (`plc_motion 1 0 5`
-in place, `plc_flg` switching 5 / 6 with each step). **DS:** enemies only (`enemy.c`
+in place, `plc_flg` switching 5 / 6 with each step). **DS:** enemies only (`enemies/scene_moves.c`
 `plc_step`, the unblended keyframe pose before and after the tick). Speed and turn tables
 are indexed with 16 for the player, enemy type − 0x40 for people. Arriving sets bit `done`
 of flag array 5 (`FUN_800727d8`); only the room start (`FUN_8004f484`) clears bits
@@ -534,7 +534,7 @@ object that is not there counts as arrived. Implementation: `source/plc.c`.
 `+0x15a`). At the room's start `FUN_80046e3c` puts every object with a motion into routine 4
 as if by `plc_motion`: mode = high byte − 1, animation = low byte, flags = control word.
 Marvin (`0x0105`, `0x14`) lies in room animation 5 from the start; Kendo, Ben, Annette and
-others start their poses this way (`source/enemy.c`, `room_start`).
+others start their poses this way (`source/enemy.c`, `enemy_room_start`).
 
 RBJ section of the RDT: pairs (mask + EMR offset, EDD offset), both relative to the RBJ start;
 mask bit 0 = the player, bit n ≥ 2 = enemy slot n − 2. Leon's climb animations are 6–9.
@@ -836,7 +836,7 @@ their addresses in `run()` (roomfx.c): waits, random first frames, fires that gr
 down, blood trails that start the next drop, water jets, things that fall until they meet the
 floor, a wall or water (`FUN_8004c348`, `FUN_8004ef44`), and so on. Left out on the DS: what
 deals damage (enemy.c and main.c do that), the shot sounds of 07, and the engine's own effects
-that enemy.c or main.c moves with a handle play only their first visible part.
+that the enemies or main.c move with a handle play only their first visible part.
 
 **Size:** a texel is parameter / 4096 x scale / 4096 x 16 units (`0x8007339c`); on a flat quad x
 the camera's distance / 16 (`0x80073640`). The DS took only the parameter's high byte before, so
@@ -861,7 +861,7 @@ change it with `kage_set` (op `0x60`, `scd_op_60`: work 1 / 2 /
 the corpses of 113, 119 and 301 `10 bf bf` 800-2000 - a subtraction that takes little red:
 blood. A zombie that dies (routine 7, `0x8010a380`) gets that colour, and its shadow grows by
 5 a frame on both sides for 120 frames; Leon's (`0x8003ce98`) by 8 for 60.
-**DS** (`enemy.c`): `init_shadow` has the table of what each type's init gives (which part, size,
+**DS** (`enemies/shadow.c`): `init_shadow` has the table of what each type's init gives (which part, size,
 offset); none have the crow's kin `0x23`, `0x29`, `0x37`, `0x3e`, `0x3f` and `0x2c`, `0x2d`, `0x2f` (flag
 `0x400`). Leon's (`enemy_player_shadow`): 500 x 600, Ada and the women 420 x 520, Sherry 370 x 460.
 It lies at the floor under the part (`0x80025d9c`): a licker on the ceiling has one below it, smaller the

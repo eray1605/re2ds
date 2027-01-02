@@ -29,7 +29,7 @@ EFFECTS = 24            # quads at once: blood, smoke, a fire (a guess; at most 
 SHADOW = 4              # vertices, one polygon each
 WEAPONS = range(0x13)
 SIZES = {0x14: 1, 0x20: 1, 0x21: 1, 0x22: 1, 0x23: 2, 0x40: 1}
-source = open(os.path.join(SOURCE, "enemy.c")).read()
+source = open(os.path.join(SOURCE, "enemies", "draw.h")).read()
 VERTEX_LIMIT, POLYGON_LIMIT = (int(re.search(r"#define %s (\d+)" % n, source)[1]) for n in ("VERTEX_LIMIT", "POLYGON_LIMIT"))
 VIEWS = [(math.cos(a) * math.cos(h), math.sin(h), math.sin(a) * math.cos(h))
          for h in (0, 0.35, 0.8) for a in (k * math.pi / 8 for k in range(16))]

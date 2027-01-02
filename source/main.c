@@ -22,6 +22,7 @@
 #include "died.h"
 #include "door.h"
 #include "debugtop.h"
+#include "enemies/game.h"
 #include "enemy.h"
 #include "movie.h"
 #include "roomfx.h"
@@ -111,7 +112,7 @@ static struct {
 
 typedef enum { ST_IDLE, ST_WALK, ST_RUN, ST_BACK, ST_TURN, ST_AIM, ST_FIRE, ST_RELOAD, ST_CLIMB, ST_JUMP, ST_FALL, ST_LAND,
                ST_PICKUP, ST_PUSH,
-               ST_HURT, ST_SCRIPT, ST_GRABBED, ST_DEAD } PlayerState; // script: plc.c; held / killed: enemy.c
+               ST_HURT, ST_SCRIPT, ST_GRABBED, ST_DEAD } PlayerState; // script: plc.c; held / killed: enemies/victim.c
 
 typedef struct {
     uint8_t stage, room;
@@ -203,7 +204,6 @@ static struct {           // mirror_set (game_mirror_set)
     uint8_t on, axis;
     int16_t plane, low, high;
 } mirror;
-extern int cull_models;
 static int8_t first_child[64], next_sibling[64];
 
 static const RoomRef *room_index;
@@ -1022,7 +1022,7 @@ static int is_item_model(int n)
     return 0;
 }
 
-// Texture memory for an enemy type that did not fit (enemy.c): the room
+// Texture memory for an enemy type that did not fit (enemies/load.c): the room
 // objects' textures give way, all but the items' (room 207's zombies in
 // shirts, type 0x1f with four pages, stayed invisible behind the room's
 // objects). They are not uploaded again in this room. 1 if any was freed.
@@ -1419,7 +1419,7 @@ static void draw_water(int n, int level)
     }
 }
 
-// Object n bursts (0x80034a34, drawn by 0x8002c86c / 0x8002cbbc like a part of an enemy, enemy.c
+// Object n bursts (0x80034a34, drawn by 0x8002c86c / 0x8002cbbc like a part of an enemy, enemies/bursts.c
 // Burst): every face goes along its normal, half as bright, all of it up 10 a tick; 29 ticks. The
 // lists hold no normals: the face's own, in quarters of its length, stands for its first corner's.
 #define OBJ_BURST_TICKS 29
@@ -2114,7 +2114,7 @@ static void leon_point(int bone, const int32_t local[3], int32_t out[3]);
 
 static Neck player_neck;            // plc_neck on Leon (a scene turns his head)
 
-// a character's head for a scene to look at (enemy.c neck_step): 0 Leon, 1 the partner, 2 + slot
+// a character's head for a scene to look at (enemies/neck.c neck_step): 0 Leon, 1 the partner, 2 + slot
 int game_character_head(int k, int32_t out[3])
 {
     static const int32_t at[3];
@@ -2201,7 +2201,7 @@ void game_player_head_torn(int slot, int bone, int x, int y, int z)
 }
 
 // Blood on single parts of his (part flag 0x80, 0x80028844): the light halved and rgb added, until
-// the next room; NULL: as it was. Used by enemy.c (leon_blood)
+// the next room; NULL: as it was. Used by enemies/victim.c (leon_blood)
 static struct { uint32_t on; uint8_t rgb[POSE_MAX_BONES][3]; } leon_tint;
 void game_player_part_tint(int part, const uint8_t *rgb)
 {
@@ -2301,7 +2301,7 @@ void game_mirror_set(const uint8_t *ins)
 }
 
 static void draw_player(void);
-// The end scene of the second tyrant (enemy.c) has Leon: aiming where it put him, or not to be
+// The end scene of the second tyrant (enemies/super_tyrant.c) has Leon: aiming where it put him, or not to be
 // seen while the rocket flies from his hand (obj flag 0x400)
 #define SCENE_AIM 1
 #define SCENE_AWAY 2
@@ -2821,7 +2821,7 @@ static void model_colour(void);
 // The DS lights and material for a character whose part 0 (the hip, FUN_80026598: part + 0x5c)
 // is at (x, y, z); returns the POLY_FORMAT_LIGHTn bits for its glPolyFmt. Called with the camera's
 // matrix current (the light vectors go through it).
-// the next game_light_character's colours times dim / 31 (enemy.c: parts darkening, the
+// the next game_light_character's colours times dim / 31 (enemies/draw.c: parts darkening, the
 // burning vines' 0x80102048); back to 31 after it
 static int light_dim = 31;
 void game_light_dim(int dim) { light_dim = dim < 0 ? 0 : dim > 31 ? 31 : dim; }
@@ -2879,7 +2879,7 @@ static int light_leon(void)
 
 static int light_at(const uint8_t *L, int32_t x, int32_t y, int32_t z)
 {
-    // whole numbers: up to 22 times a character (enemy.c, light_part_alone)
+    // whole numbers: up to 22 times a character (enemies/draw.c, light_part_alone)
     int dim = light_dim;
     light_dim = 31;
     glMaterialf(GL_AMBIENT, RGB15(0, 0, 0));
@@ -4379,7 +4379,7 @@ void game_player_hurt(int kind)
     game_player_voice(kind == 2 ? 2 : kind ? 1 : 0); // light: 0, from behind 1 (0x8003c48c)
 }
 
-// Held by an enemy that shows his own hurt moves 3 / 4 (0x33's throws, enemy.c)
+// Held by an enemy that shows his own hurt moves 3 / 4 (0x33's throws, enemies/birkin_b.c)
 int game_player_hurt_pose(int back, int key, int32_t x, int32_t z, int16_t dir)
 {
     int anim = back ? PLD_HURT_BACK : PLD_HURT_FRONT, count = leon.anims[anim].count;
@@ -5501,7 +5501,7 @@ int game_enemy_fits(int32_t from_x, int32_t from_z, int32_t x, int32_t z, int32_
     return fits;
 }
 
-// the room's collision boxes (enemy.c: the lickers crawl along their sides)
+// the room's collision boxes (enemies/surface.c: the lickers crawl along their sides)
 const RoomBox *game_room_boxes(int *count)
 {
     *count = room.data ? room.header->num_boxes : 0;

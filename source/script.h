@@ -138,7 +138,7 @@ void game_spawn_enemy(int slot, int type, int flags, int voice, int x, int y, in
 void game_enemy_motion(int slot, int motion, int ctr); // sce_em_set's motion, control word
 void game_enemy_skin(int slot, int model);            // sce_em_set's model byte (obj+0x1cf)
 // kage_set: an enemy's shadow - the colour the PS1 subtracts (r, g, b),
-// size along / across its facing, offset from its body (enemy.c)
+// size along / across its facing, offset from its body (enemies/shadow.c)
 void game_enemy_shadow(int slot, int r, int g, int b, int w, int h, int ox, int oz);
 void game_cut_be_set(int cam, int n, int on); // cut_be_set: a camera zone on / off
 // enemy object members for the room scripts (member_set / member_copy /

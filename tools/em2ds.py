@@ -18,7 +18,7 @@ The last Birkin (0x36, its tentacles 0x37) has a skin over several parts and a h
 that changes its shape:
 - emXX_skin.bin: u16 count of matrices, then per matrix (16 bytes) u8 part A, u8 part B,
   s16 weight of A (4096 = 1), s16 offset A[3], s16 offset B[3]; the display list of
-  mesh 0 restores matrix k from stack slot SKIN_SLOT + k (enemy.c draws them there).
+  mesh 0 restores matrix k from stack slot SKIN_SLOT + k (enemies/shapes.c draws them there).
   Ada (0x41, 0x43) has one as well: her trunk bends into the thighs and the upper arms.
 - emXX_chest.bin, the chests the embryo breaks out of (0x40, 0x44, 0x46; CHESTS): all 16 bits. The
   list of the opening (a mesh past the skeleton, moved with part 0), of the other left hand (-1: none),
@@ -29,7 +29,7 @@ that changes its shape:
 - emXX_shapes.bin, the G adult and the Birkins that change parts (0x28, 0x30, 0x31, 0x33, 0x34; SHAPES), all 16
   bits: parts N, bones B, rows R of places; R * B * 3 places of the bones; then per part: its number,
   shapes S (the first is the rest), vertices V, corners C, the row of places of each shape but the
-  first, S * V * 3 coordinates, C vertices. The weights are the engine's (enemy.c shape_set).
+  first, S * V * 3 coordinates, C vertices. The weights are the engine's (enemies/shapes.c shape_set).
 
 - emXX_leon.bin (0x36, 0x37; PLAYER_ALONE): Leon's moves with it, all 15 parts, no mesh.
 
@@ -66,7 +66,7 @@ EXTRA_MESHES = {0x3A}
 # Birkin's first form (0x30): mesh 16 is his hand without the pipe (0x80100434 swaps it in).
 # The people (inits 0x80059294, 0x8005923c, 0x800595dc, 0x800596d8): mesh 15 is the right hand with a
 # gun in it (status 0x800), of Sherry (0x45, 0x4F) her pendant; Ada's 16 hangs at her hip. Marvin (0x4A):
-# 15, 17-22 are parts as a zombie's, 23 the hand with the gun (enemy.c, turn_mesh).
+# 15, 17-22 are parts as a zombie's, 23 the hand with the gun (enemies/draw.c, turn_mesh).
 EXTRA_LISTS = [*range(0x10, 0x20), 0x30, 0x41, 0x42, 0x43, 0x45, 0x47, 0x49, 0x4A, 0x4F]
 # The last Birkin's parts past its skeleton of two, as its init sets them (0x801003cc): parent, place.
 # Part 2 is the head.
@@ -80,7 +80,7 @@ SKINS_ADA = [0x80092D80, 0x80092E14, 0x80092EA8, 0x80092F70, 0x80092FF0]
 SKINS_EXE = {0x41: SKINS_ADA, 0x43: SKINS_ADA}
 SKINS_0A = [0x80093254]
 SKIN_ONLY = {0x37}      # its other parts are not drawn (part flag 0x4000)
-SKIN_SLOT = 16          # matrix stack slots 16-30 (enemy.c)
+SKIN_SLOT = 16          # matrix stack slots 16-30 (enemies/train.h)
 # fewer parts than Leon, for whom their third set is: empty ones keep his turns ...
 PLAYER_PARTS = {0x21: 15, 0x26: 15, 0x27: 15, 0x29: 15, 0x2c: 15}
 PLAYER_ALONE = {0x36, 0x37}     # ... or, with over a thousand keyframes of their own, a model without a mesh for his

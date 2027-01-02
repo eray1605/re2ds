@@ -71,7 +71,8 @@ Main engine modules:
 |------|------|
 | `main.c` | game loop, rooms, cameras, Leon, rendering, weapons, death sequence |
 | `script.c` | the room script interpreter (SCD), flags, AOTs, inventory |
-| `enemy.c` | all enemies, the partner and people, path zones, grabbing, hits |
+| `enemy.c` | the enemies' tick: who is in the room, what happens to all of them |
+| `enemies/` | one file per enemy (`dog.c`, `licker.c`, ...) and per thing they share (`move.c`, `grab.c`, `hit.c`, ...); `kinds.c` lists them |
 | `plc.c` | characters moved by the scripts (cutscenes) |
 | `door.c` | door animations (DO2 programs) |
 | `menu.c` | the status screen and the other menus on the lower screen, subtitles on the upper one |
@@ -302,11 +303,11 @@ cc -O1 -g -fsanitize=undefined -Isource tests/script_host.c -o build/script_host
 build/script_host nitrofiles/room/room[0-9][0-9a-f][0-9a-f]0.bin
 
 # zombies against a scripted player
-cc -Itests/stubs -Isource tests/enemy_host.c source/script.c source/enemy.c source/plc.c -o build/enemy_host -lm
+cc -Itests/stubs -Isource tests/enemy_host.c source/script.c source/enemy.c source/enemies/*.c source/plc.c -o build/enemy_host -lm
 build/enemy_host
 
 # a room event with Leon and the enemies moved by the script (here: Kendo in room 101)
-cc -Itests/stubs -Isource tests/cutscene_host.c source/script.c source/enemy.c source/plc.c -o build/cutscene_host -lm
+cc -Itests/stubs -Isource tests/cutscene_host.c source/script.c source/enemy.c source/enemies/*.c source/plc.c -o build/cutscene_host -lm
 build/cutscene_host nitro:/room/room1010.bin 0x16 1200
 ```
 
