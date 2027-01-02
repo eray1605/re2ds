@@ -6000,7 +6000,7 @@ static void show_file(int k)
 typedef struct {
     uint8_t u, v, w, h;      // rectangle in the page image
     int16_t x, y;            // on the PS1 screen
-    int16_t mx, my;          // origin of the player marker
+    int16_t mx, my;          // origin of the player marker (its upper left corner)
     uint8_t visited_flag, cleared_flag, hide[2];
 } MapPiece;
 typedef struct {
@@ -6122,8 +6122,8 @@ static void map_mark_room(void)
 
 // The pieces' pixel values are kinds, not shades: 1 the floor, 4 the walls,
 // 2 / 3 / 5 stairs and furniture, 8 doors, 14 / 15 highlights. Colours:
-// 1-15 the title, 16 + v unvisited, 32 + v visited, 48 + v the current room,
-// 64 / 65 Leon's marker and its outline.
+// 1-15 the title and the player's marker, 16 + v unvisited, 32 + v visited, 48 + v the
+// current room, 64 the marker's outline.
 static uint16_t map_colour(int state, int v)
 {
     static const uint8_t floor_rgb[3][3] = { { 5, 5, 7 }, { 3, 8, 18 }, { 20, 4, 4 } };
@@ -6141,6 +6141,7 @@ static uint16_t map_colour(int state, int v)
     }
 }
 
+#define MARK_OUTLINE 64
 static void map_palette(int blink)
 {
     static uint16_t pal[256];
@@ -6152,8 +6153,7 @@ static void map_palette(int blink)
         pal[32 + v] = map_colour(1, v);
         pal[48 + v] = blink ? map_colour(1, v) : map_colour(2, v);
     }
-    pal[64] = blink ? RGB15(31, 31, 0) : RGB15(31, 31, 31);
-    pal[65] = RGB15(0, 0, 0);
+    pal[MARK_OUTLINE] = RGB15(0, 0, 0);
     pal[240] = RGB15(31, 31, 31); // the subtitles (menu_subtitle)
     pal[255] = RGB15(0, 0, 0);
     menu_upper(NULL, pal);
@@ -6165,6 +6165,9 @@ static struct {
     int page;                   // loaded page, -1 none
     int shown_page;             // page on the screen (Y: another one)
     int stage, room;            // the room the shown page was picked for
+    int own;                    // the page the player is on: some rooms have one per floor
+    int drawn, here;            // the page on the screen and its blinking piece
+    int num, den, up;           // ... its scale and how far it was moved up
     int hint, hint_frame;       // st_map_hint: 1-4 a room to go to blinks instead, 0 none
     uint8_t *img;               // the page image, 256 x 256 (values 0-15)
     uint8_t *screen;            // 256 x 192, what is on the upper screen
@@ -6177,7 +6180,7 @@ static struct {
     int frame;
     int off;                    // its buffers were needed for a file (spare_memory): no map in this room
     int moved;                  // ... and lie among the rooms' files since: they go at every door
-} mapv = { .page = -1, .shown_page = -1 };
+} mapv = { .page = -1, .shown_page = -1, .drawn = -1 };
 
 // A file does not fit into the heap (assets.c): the map's 112 KB go, the screen keeps the picture
 static int spare_memory(void)
@@ -6248,7 +6251,7 @@ static int map_load(int page)
 // Every page keeps clear of the strip under it (menu_hud): it moves up, and what is too high for
 // the rest of the screen is drawn smaller than the 4/5 of the others (the scale bar is theirs)
 #define MAP_TOP 20
-#define MAP_BOTTOM (MENU_HUD_Y - 2)
+#define MAP_BOTTOM (MENU_SUB_Y - 4)
 static int map_text(int x, int y, const char *t) // the PS1's message font; the end's x
 {
     for (; *t; t++) {
@@ -6398,6 +6401,141 @@ static void map_draw(int page, int here)
         }
     }
     menu_upper(out, NULL);
+    mapv.drawn = page, mapv.here = here;
+    mapv.num = num, mapv.den = den, mapv.up = up;
+}
+
+// The player's marker: an arrow where he stands, pointing where he looks. The PS1 has one too, 12 x 12 dots
+// in eight directions, at ((x + 28000) / 450 + mx, my - (z + 28000) / 450) (0x800696a8). Here it turns
+// smoothly and has the map's 4/5. Only its own small square is drawn anew when he moves; what lies under
+// it is kept, so it also works while the map's own buffers are lent out (spare_memory).
+#define MARK_R 7                // half its square
+#define MARK_SIZE (2 * MARK_R + 1)
+#define MARK_CENTRE 11          // in half dots: the middle of the PS1's 12 x 12, less what it rounds off
+static struct {
+    int on, x, y, dir;          // its middle on the screen, its direction in 64 steps
+    uint8_t under[MARK_SIZE][MARK_SIZE];
+} mark;
+
+// its colour at (x, y) from the middle, 0 none: a dart with a notch, in sixteenths of a dot
+static int mark_dot(int x, int y, int c, int s)
+{
+    int along = (x * c + y * s) >> 8, side = abs(y * c - x * s) >> 8;
+    int edge = ((88 - along) * 103 - side * 237) >> 8; // 5.5 dots ahead, its sides
+    int notch = ((along + 32) * 181 + side * 181) >> 8; // 2 dots behind, open to the back
+    int in = edge < notch ? edge : notch;
+    if (in < -16)
+        return 0;
+    return in < -4 ? MARK_OUTLINE : in >= 8 ? 15 : 6 + (in + 4) * 9 / 12; // greys
+}
+
+// Three rooms (21B, 504, 60E) reach farther than their pieces: then the piece's nearest dot
+static void mark_inside(const MapPiece *p, int *px, int *py)
+{
+    const uint8_t *img = mapv.img + p->v * 256 + p->u;
+    int at_x = *px >> 4, at_y = *py >> 4, best = 1 << 30, bx = *px, by = *py;
+    for (int j = at_y - 2; j <= at_y + 2; j++)
+        for (int i = at_x - 2; i <= at_x + 2; i++)
+            if (i >= 0 && i < p->w && j >= 0 && j < p->h && img[j * 256 + i])
+                return;
+    for (int j = 0; j < p->h; j++) {
+        int dy = j * 16 + 8 - *py;
+        if (dy * dy >= best)
+            continue;
+        for (int i = 0; i < p->w; i++) {
+            int dx = i * 16 + 8 - *px, d = dx * dx + dy * dy;
+            if (d < best && img[j * 256 + i])
+                best = d, bx = i * 16 + 8, by = j * 16 + 8;
+        }
+    }
+    *px = bx;
+    *py = by;
+}
+
+// Where he is on the screen; 0: not on the page that is shown
+static int mark_place(int *x, int *y)
+{
+    int page = map_page(cur_stage - 1, cur_room), piece = map_piece(page, cur_room);
+    if (mapv.hint || mapv.drawn != page || mapv.here != piece || piece < 0 || piece >= mapv.count)
+        return 0;
+    const MapPiece *p = &mapv.pieces[piece];
+    // in sixteenths of the piece's dots
+    int px = (player.x + 28000) * 16 / 450 + (p->mx - p->x) * 16 + MARK_CENTRE * 8;
+    int py = (p->my - p->y) * 16 + MARK_CENTRE * 8 - (player.z + 28000) * 16 / 450;
+    if (mapv.img && mapv.page == page)
+        mark_inside(p, &px, &py);
+    *x = p->x * mapv.num / mapv.den + 128 - 160 * mapv.num / mapv.den + (px * mapv.num / mapv.den >> 4);
+    *y = p->y * mapv.num / mapv.den - mapv.up + (py * mapv.num / mapv.den >> 4);
+    return 1;
+}
+
+static void mark_copy(int x0, int y0, int w, int h, uint8_t *box, int to_screen)
+{
+    for (int y = 0; y < h; y++) {
+        uint16_t *v = menu_upper_at(x0, y0 + y), *b = (uint16_t *)(box + y * w);
+        for (int x = 0; x < w / 2; x++)
+            if (to_screen)
+                v[x] = b[x]; // whole halfwords: video memory takes no bytes
+            else
+                b[x] = v[x];
+    }
+}
+
+static void mark_square(uint8_t *box, int w, int x0, int y0, int restore)
+{
+    int c = cosLerp(mark.dir * 512) >> 4, s = sinLerp(mark.dir * 512) >> 4;
+    for (int j = 0; j < MARK_SIZE; j++)
+        for (int i = 0; i < MARK_SIZE; i++) {
+            uint8_t *o = &box[(mark.y - MARK_R + j - y0) * w + mark.x - MARK_R + i - x0];
+            if (restore) {
+                *o = mark.under[j][i];
+                continue;
+            }
+            mark.under[j][i] = *o;
+            int v = mark_dot((i - MARK_R) * 16, (j - MARK_R) * 16, c, s);
+            if (v)
+                *o = (uint8_t)v;
+        }
+}
+
+// once per DS frame, after map_live; fresh: the map was drawn anew
+static void map_marker(int fresh)
+{
+    static uint8_t box[(2 * MARK_SIZE + 2) * (2 * MARK_SIZE)] __attribute__((aligned(4)));
+    if (fresh)
+        mark.on = 0;
+    static int32_t was_x, was_z;
+    static int was_dir, was_key;
+    int dir = ((player.dir + 256) & 32767) >> 9, key = mapv.drawn << 8 ^ mapv.shown_page << 16 ^ mapv.hint << 24 ^ cur_room;
+    if (!fresh && player.x == was_x && player.z == was_z && dir == was_dir && key == was_key)
+        return; // nothing has moved
+    was_x = player.x, was_z = player.z, was_dir = dir, was_key = key;
+    int x = 0, y = 0, on = menu_upper_at(0, 0) && mark_place(&x, &y);
+    if (on) { // the whole square stays between the head line and the subtitles
+        x = x < MARK_R ? MARK_R : x > 255 - MARK_R ? 255 - MARK_R : x;
+        y = y < MAP_HEAD + MARK_R ? MAP_HEAD + MARK_R : y > MENU_SUB_Y - 1 - MARK_R ? MENU_SUB_Y - 1 - MARK_R : y;
+    }
+    if (on == mark.on && (!on || (x == mark.x && y == mark.y && dir == mark.dir)))
+        return;
+    if (mark.on && !(on && abs(x - mark.x) <= MARK_SIZE && abs(y - mark.y) < MARK_SIZE)) { // away from there
+        int x0 = (mark.x - MARK_R) & ~1, y0 = mark.y - MARK_R;
+        mark_copy(x0, y0, MARK_SIZE + 1, MARK_SIZE, box, 0);
+        mark_square(box, MARK_SIZE + 1, x0, y0, 1);
+        mark_copy(x0, y0, MARK_SIZE + 1, MARK_SIZE, box, 1);
+        mark.on = 0;
+    }
+    if (!on)
+        return;
+    // the old and the new place in one go: no frame without it
+    int ox = mark.on ? mark.x : x, oy = mark.on ? mark.y : y;
+    int x0 = ((x < ox ? x : ox) - MARK_R) & ~1, y0 = (y < oy ? y : oy) - MARK_R;
+    int w = ((x > ox ? x : ox) + MARK_R + 2 - x0) & ~1, h = (y > oy ? y : oy) + MARK_R + 1 - y0;
+    mark_copy(x0, y0, w, h, box, 0);
+    if (mark.on)
+        mark_square(box, w, x0, y0, 1);
+    mark.x = x, mark.y = y, mark.dir = dir, mark.on = 1;
+    mark_square(box, w, x0, y0, 0);
+    mark_copy(x0, y0, w, h, box, 1);
 }
 
 // st_map_hint (rooms 301, 304, 30B and 603): the PS1 opens the status screen on the map of another
@@ -6427,7 +6565,10 @@ static int map_live(int redraw)
         mapv.shown_page = page;
         mapv.off = 0;
         mapv.hint = 0;
+    } else if (page != mapv.own && mapv.shown_page == mapv.own) {
+        mapv.shown_page = page; // the stairs of a room with a page per floor
     }
+    mapv.own = page;
     if (mapv.hint) {
         if (mapv.hint_frame % 80 == 0 && mapv.hint_frame < 240)
             room_sound(SND_MAP_HINT);
@@ -6453,7 +6594,7 @@ static int map_live(int redraw)
     mapv.off = !map_load(show); // no room for it: not every frame again
     if (mapv.off)
         return redraw;
-    // the current room blinks; no marker for Leon himself (the PS1 shows one)
+    // the current room blinks, with the player's marker in it (map_marker)
     int here = mapv.hint ? map_piece(show, map_hints[mapv.hint].room) : show == page ? map_piece(page, cur_room) : -1;
     uint32_t key = (uint32_t)show << 26 ^ (uint32_t)(here & 31) << 21 ^ map_seen[show] * 2654435761u ^
                    (uint32_t)flag_get(FLAGS_MAP_FOUND, mapv.found) << 20;
@@ -8572,7 +8713,7 @@ void game_enemy_effect(int id, int sub, int32_t x, int32_t y, int32_t z, int siz
     roomfx_spawn(id, sub, x, y, z, size, dir_re2);
 }
 
-// an enemy's effect that enemy.c moves itself (the spiders' poison in flight)
+// an enemy's effect that enemies/acid.c moves itself (the spiders' poison in flight)
 void game_enemy_effect_at(int handle, int id, int sub, int32_t x, int32_t y, int32_t z, int size, int dir_re2)
 {
     roomfx_kill2(handle);
@@ -9645,7 +9786,7 @@ static void update_player_tick(void)
         return;
     }
     if (st >= ST_GRABBED)
-        return; // enemy.c moves him
+        return; // the enemy moves him
     if (st == ST_HURT) {
         hurt_tick();
         return;
@@ -9903,6 +10044,7 @@ int main(void)
         if (menu_upper_dirty())
             map_was_shown = 0;
         int map_new = map_live(!map_was_shown);
+        map_marker(map_new);
         map_was_shown = 1;
         menu_hud(mapv.off ? NULL : mapv.screen, map_new, player.hp);
         menu_subtitle(voice_key() ? subs_at(voice_key(), voice_ms()) : NULL);
