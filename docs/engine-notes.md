@@ -497,8 +497,9 @@ a mode from table `0x800a0de0`:
 | 0x66 | plc_stop    | freeze / resume                             |
 
 Modes (handlers `0x800a0de0`): 0-3 play an animation from one of four sets (`FUN_800621b0`):
-0 the room's (RBJ, `obj+0x190`), 1 `obj+0x108`, 2 `obj+0x180` (Leon's walking moves), 3
-`obj+0x188`; 4 walk to, 5 run to, 6 stand (idle animation 2), 7 walk backward, 8 backward
+0 the room's (RBJ, `obj+0x190`), 1 `obj+0x108` (the character's own; the player's ten of the PLD:
+1 steps back, 6 kneels down in 25 keys, backward he gets up), 2 `obj+0x180` (the player's weapon
+set, PLW: 0 walks, 1 runs, 2 stands), 3 `obj+0x188`; 4 walk to, 5 run to, 6 stand (idle animation 2), 7 walk backward, 8 backward
 without turning first, 9 turn to face, 0x0a-0x0d as 0-3 with the animation's root motion
 (`FUN_800625ec`, below), 0x12 walk (and climb a box on the way), 0x14 paused, 0x15 turn to an
 absolute facing. Flags (`obj+0x1cc`, `plc_flag`): 4 keep going (a new
@@ -1275,17 +1276,33 @@ when its DS volume (0..2047) comes to 0, or below 1/128.
   `malloc`; 72 KB for FAT, NitroFS and libnds in it are an estimate. The fullest rooms: 617
   2546 KB, 40A 2410, 202 2405, 409 2386, 604 and 603 2371, 303 2353, 704 2335, 204 2325, 500 2251.
 - The sums always fitted; what failed was a large file in a heap in pieces (604's sounds, 603's
-  `em16`, 617's voice). Hence the order in `load_room`: everything of the old room goes first but
-  its sound bank, then the new files. What stays for good (`core_fx.bin`, the map's buffers) is
-  loaded before the first room. `share_room_set` keeps equal `_rbj*` files once (301: 110 KB).
-  When a file does not fit, `asset_alloc` asks `asset_low` (main.c: the map's 112 KB) and tries
-  again.
+  `em16`, 617's voice and its boss). Hence the order in `load_room`: everything of the old room
+  goes first, its sound bank too (what still plays gets up to half a second), then the new room's
+  music (`music_room_files`: it may stay for many rooms and would part their memory), then its
+  files. What stays for good (`core_fx.bin`, the map's buffers) is loaded before the first room.
+  `share_room_set` keeps equal `_rbj*` files once (301: 110 KB). When a file does not fit,
+  `asset_alloc` asks `asset_low` (main.c: the map's 112 KB) and tries again.
+- libnds asks `malloc` for three blocks of 24-64 bytes per texture, and every room makes its
+  textures anew while its files load: they lay in the middle of the free memory and cut it up.
+  After six rooms in a row 617 had 1.1 MB free but no place for the 354 KB of `em34`: an empty
+  boss room. They now have a place of their own (`source/smallmem.c`, linked in with
+  `--wrap=malloc` and `calloc`; most seen: see `SMALL_COUNT`), libnds' lists of them (128-296 bytes) too, and the music's table is read at boot. A test
+  that starts in the room itself never shows this: walk through several first.
+- A weapon changed in a room has its model and sounds loaded between that room's files, and the same goes
+  for another player (Ada, Sherry): they stayed there when the room went, and once 102's zombies were
+  mute (257 KB wanted, 1 MB free, the largest piece 235). `held_in_place` (main.c) loads them again at the next door, once the
+  old room is gone and before anything of the new one; without a change it does nothing.
+- newlib's `malloc` asks for the whole size again above its last free piece, not for what that lacks: 110 KB
+  there and 184 KB above, side by side, had no place for 196 (617's sounds). `asset_alloc` gives the
+  piece back (`malloc_trim`) and asks once more.
+- The hardest walk so far: every room of both discs in random order with another weapon taken in each.
 - `tools/room_spawns.py`: which enemies the scripts can put into a room at once.
 - `tools/gx_budget.py`: vertices and polygons of the worst view of each room. Over the limit of
   `enemy_draw` (5900 / 1980) only with everybody in one view: 700, 205, 30B; 111's statues alone
   come to 4800 vertices.
 - `make clean && make DEBUG_HEAP=1` (`debugtop.c`), over the game's screen: room, heap free,
-  largest block, least so far (KB); vertices and polygons now and the most of the room;
+  largest block (until January 2027 the compiler had dropped the trial `malloc`, and it showed the sum),
+  least so far (KB); vertices and polygons now and the most of the room;
   milliseconds of work now, the most, and the longest pass; the last file that failed (also on
   the emulator's debug output, with the reason).
 

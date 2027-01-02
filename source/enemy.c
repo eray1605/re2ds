@@ -1814,7 +1814,7 @@ static int present(const Enemy *e) { return e->active && !(e->flags & EF_OFF); }
 #define LEON_RADIUS 450
 typedef struct {
     int8_t part;                // at this part, -1 = its place + ahead
-    int16_t ahead, radius;
+    int16_t ahead, radius, side; // side: to its right
 } Body;
 
 static int bodies(const Enemy *e, const Body **list); // behind the enemies' code
@@ -1824,6 +1824,8 @@ static int wall_radius(const Enemy *e);
 static int pushed_by_others(const Enemy *e);
 static int on_ground(const Enemy *e);
 static int on_wall(const Enemy *e);
+static int is_alligator(const Enemy *e);
+static int alligator_sunk(const Enemy *e);
 
 // Would moving enemy i to (x, z) push it deeper into another enemy?
 static int crowded(int i, int32_t x, int32_t z)
@@ -1863,7 +1865,7 @@ int enemy_blocks_player(int32_t from_x, int32_t from_z, int32_t x, int32_t z)
 {
     for (int i = 0; i < MAX_ENEMIES; i++) {
         const Enemy *e = &enemies[i];
-        if (!present(e) || e->state >= ST_DYING || (is_zombie(e) && e->state == ST_DOWN) || is_arm(e) || is_moth(e) || is_larva(e) || is_vine(e) || is_prop(e) || is_roach(e) || is_tentacle(e) || is_spiderling(e) ||
+        if (!present(e) || e->state >= ST_DYING || is_alligator(e) || (is_zombie(e) && e->state == ST_DOWN) || is_arm(e) || is_moth(e) || is_larva(e) || is_vine(e) || is_prop(e) || is_roach(e) || is_tentacle(e) || is_spiderling(e) ||
             (is_licker(e) && e->state == LICK_SCRIPT) || (off_floor(e) && !(is_licker(e) && on_wall(e))) || crow_up(e) || ((is_gb(e) || is_glast(e)) && e->airborne) ||
             sut_outside(e) || (e->script_flags & CHAR_NO_BODY))
             continue;
@@ -11509,15 +11511,50 @@ static void ivy_shot(Enemy *e, int i, int weapon, int legs, int near)
 #define ALG_AWAY 16             // hit types 2 / 3 (0x8010262c / 0x80102898)
 #define ALG_HP 25000
 #define ALG_CYLINDER 1          // the room object that is the gas cylinder (0x800c8118)
-// its box (obj+0x9a, 600 to each side) and Leon's (PLAYER_RADIUS) meet
-#define ALG_TOUCH (600 + 400)
+#define ALG_TOUCH 100           // he is put out of its bodies at once, so this near to one counts
 
 static int is_alligator(const Enemy *e) { return types[e->type].type == TYPE_ALLIGATOR; }
 
+// under water until the script calls it: in nobody's way
+static int alligator_sunk(const Enemy *e) { return is_alligator(e) && e->state == ALG_WAIT && !e->sub; }
+
+// Leon's collision bits (0x800c7802, FUN_8003316c): he ran into one of its three cylinders, snout,
+// head or trunk, or it into him
 static int alligator_touches(const Enemy *e, const EnemyTarget *p)
 {
-    return !p->dead && p->can_grab && abs(p->x - e->x) < ALG_TOUCH && abs(p->z - e->z) < ALG_TOUCH &&
-           abs(p->y - e->y) < 1800;
+    const Body *b;
+    if (p->dead || !p->can_grab || abs(p->y - e->y) >= 1800)
+        return 0;
+    for (int n = bodies(e, &b); n > 0; n--, b++) {
+        int32_t x, z;
+        body_at(e, b, &x, &z);
+        int64_t dx = p->x - x, dz = p->z - z, touch = b->radius + player_half() + ALG_TOUCH;
+        if (dx * dx + dz * dz < touch * touch)
+            return 1;
+    }
+    return 0;
+}
+
+// Nobody moves it (status 4): Leon gives way, dead or alive (FUN_800328d4 from his side), and
+// slides along it; enemy_blocks_player would stop him
+static void alligator_push(const Enemy *e, const EnemyTarget *p)
+{
+    const Body *b;
+    if (alligator_sunk(e) || p->dead || abs(p->y - e->y) >= 1800)
+        return;
+    int32_t px = p->x, pz = p->z;
+    for (int n = bodies(e, &b); n > 0; n--, b++) {
+        int32_t x, z;
+        body_at(e, b, &x, &z);
+        float dx = (float)(px - x), dz = (float)(pz - z), dist = sqrtf(dx * dx + dz * dz);
+        float over = (float)(b->radius + player_half()) - dist;
+        if (over <= 0)
+            continue;
+        int32_t mx = (int32_t)(dx * over / (dist + 1)), mz = (int32_t)(dz * over / (dist + 1));
+        game_player_shove(mx, mz);
+        px += mx;
+        pz += mz;
+    }
 }
 
 // what its scenes need (there is only one)
@@ -18663,9 +18700,22 @@ static void actor_tick(Enemy *e, int i, const EnemyTarget *p, uint32_t d)
 }
 
 // ---------------------------------------------------------------- pose
-// The pose to draw this tick: the animation's keyframe, eased in over
-// POSE_BLEND_TICKS after the animation changed (shown = new + (shown - new)
-// * left / 8, as FUN_80028a4c does for every character).
+// Ticks a new move is eased in over (obj+0x14e as it starts).
+static int blend_ticks(const Enemy *e)
+{
+    if (is_spider(e) && e->state < ST_DYING)
+        return 3;
+    if (is_alligator(e)) { // the third argument of its FUN_80019c2c
+        static const uint8_t ticks[11] = { 32, 4, 16, 0, 0, 0, 0, 0, 0, 0, 3 };
+        int a = e->anim - types[e->type].set_start[SET_GAIT];
+        return a == 1 && e->state == ALG_AWAY ? 7 : a >= 0 && a < 11 ? ticks[a] : 0;
+    }
+    return POSE_BLEND_TICKS;
+}
+
+// The pose to draw this tick: the animation's keyframe, eased in over blend_ticks after the
+// animation changed (shown = new + (shown - new) * left / (ticks + 1), as FUN_80028a4c does for
+// every character).
 static void update_pose(Enemy *e)
 {
     if (is_train(e))
@@ -18686,7 +18736,7 @@ static void update_pose(Enemy *e)
     if (!e->pose_valid || e->no_blend)
         e->pose_blend = 0;
     else if (fm != e->pose_set || e->anim != e->pose_anim)
-        e->pose_blend = is_spider(e) && e->state < ST_DYING ? 3 : POSE_BLEND_TICKS;
+        e->pose_blend = (uint8_t)blend_ticks(e);
     e->no_blend = 0;
     e->pose_set = fm;
     e->pose_anim = e->anim;
@@ -18694,17 +18744,17 @@ static void update_pose(Enemy *e)
     int plant = is_ivy(e) && bones > 13;
     if (plant && e->iv_neck_shown) // blend from the move's own turn
         e->pose_rot[IV_NECK_BONE][1] = (int16_t)((e->pose_rot[IV_NECK_BONE][1] - e->iv_neck_shown * 8) & 32767);
-    int w = is_spider(e) && e->state < ST_DYING ? e->pose_blend * 2 : e->pose_blend; // spiders: 3/4, 2/4, 1/4
+    int w = e->pose_blend, of = w ? blend_ticks(e) + 1 : 1;
     for (int b = 0; b < bones; b++)
         for (int k = 0; k < 3; k++) {
             int32_t to = rot[b * 3 + k] & 32767;
             int32_t d = ((e->pose_rot[b][k] - to + 16384) & 32767) - 16384;
-            e->pose_rot[b][k] = (int16_t)((to + d * w / 8) & 32767);
+            e->pose_rot[b][k] = (int16_t)((to + d * w / of) & 32767);
         }
     for (int k = 0; k < 3; k++) {
         int low = k != 1 ? 0 : e->g1_slim[1] == 0xEB8 ? 0xEB8 : is_glast(e) ? bk.height : 0; // obj+0x1de
         int32_t to = low ? f->offset[k] * low >> 12 : f->offset[k];
-        e->pose_ofs[k] = (int16_t)(to + (e->pose_ofs[k] - to) * w / 8);
+        e->pose_ofs[k] = (int16_t)(to + (e->pose_ofs[k] - to) * w / of);
     }
     if (plant)
         ivy_petal_pose(e);
@@ -20051,6 +20101,7 @@ static int bodies(const Enemy *e, const Body **list)
         g_adult[] = { { -1, 0, 1300 }, { 3, 0, 800 }, { 18, 0, 800 } },
         last[] = { { -1, 400, 1400 }, { 26, 0, 1000 } },
         alligator[] = { { -1, 3000, 600 }, { -1, 450, 1450 }, { -1, 1900, 950 } },
+        alligator_shut[] = { { -1, 3000, 600 }, { -1, -150, 5500, 4800 }, { -1, 1900, 950 } }, // B: shuts half the channel (0x80102ad4)
         licker[] = { { -1, 672, 592 }, { -1, -96, 384 } }, // on the floor (0x80101054)
         licker_up[] = { { -1, 672, 384 }, { -1, -96, 384 }, { -1, 1024, 896 } }; // on a wall (0x801010d0)
     *list = NULL;
@@ -20058,7 +20109,8 @@ static int bodies(const Enemy *e, const Body **list)
         *list = licker_up; // low enough to reach whoever stands on the floor (half heights 600 / 1500)
         return 3;
     }
-    if (e->state >= ST_DYING || off_floor(e) || e->airborne || e->hidden)
+    if ((e->state >= ST_DYING && !is_alligator(e)) || // dead it is still in the way
+        off_floor(e) || e->airborne || e->hidden)
         return 0;
     switch (types[e->type].type) {
     case TYPE_G1: *list = g1; return is_g1(e) && e->state != G1_CHANGE && e->state != G1_FLEE;
@@ -20071,7 +20123,7 @@ static int bodies(const Enemy *e, const Body **list)
     case TYPE_G2: g2[0].radius = bk.radius; *list = g2; return e->state != G2_PUPPET && e->state != G2_ENTER;
     case TYPE_G_ADULT: *list = g_adult; return is_g_adult(e) ? 3 : 0;
     case TYPE_GLAST: *list = last; return e->state != GL_WAIT && e->state != GL_DROP ? 2 : 0;
-    case TYPE_ALLIGATOR: *list = alligator; return 3;
+    case TYPE_ALLIGATOR: *list = e->state == ST_DEAD && e->anim == types[e->type].set_start[SET_GAIT] + 8 && flag_get(1, 1) ? alligator_shut : alligator; return 3;
     case TYPE_LICKER:
     case TYPE_LICKER2: *list = licker; return e->state != LICK_SCRIPT ? 2 : 0;
     case 0x36: *list = gm_bodies; return 2;
@@ -20082,8 +20134,8 @@ static int bodies(const Enemy *e, const Body **list)
 static void body_at(const Enemy *e, const Body *b, int32_t *x, int32_t *z)
 {
     int32_t y;
-    *x = e->x + ((b->ahead * cosLerp(e->dir)) >> 12);
-    *z = e->z - ((b->ahead * sinLerp(e->dir)) >> 12);
+    *x = e->x + ((b->ahead * cosLerp(e->dir) + b->side * sinLerp(e->dir)) >> 12);
+    *z = e->z - ((b->ahead * sinLerp(e->dir) - b->side * cosLerp(e->dir)) >> 12);
     if (off_floor(e)) { // a licker's on its wall
         int32_t v[3];
         surface_vec(e, b->ahead, 0, 0, v);
@@ -20155,8 +20207,11 @@ static void push_out(Enemy *e, const EnemyTarget *p)
 {
     const Body *b;
     int n = bodies(e, &b);
-    // the alligator has status bit 4: nobody moves it
-    if (is_alligator(e) || is_train(e) || e->g1_kill || e->gb_kill || e->gb_throw || abs(e->y - p->y) > 3000 ||
+    if (is_alligator(e)) {
+        alligator_push(e, p);
+        return;
+    }
+    if (is_train(e) || e->g1_kill || e->gb_kill || e->gb_throw || abs(e->y - p->y) > 3000 ||
         embryo_safe(e))
         return;
     for (; n > 0; n--, b++) {

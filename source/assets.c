@@ -1,4 +1,5 @@
 // re2ds - loading converted data from NitroFS
+#include <malloc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,7 +11,6 @@
 int (*asset_low)(void);
 
 #ifdef DEBUG_HEAP
-#include <malloc.h>
 #include <unistd.h>
 char asset_failed[48];
 uint32_t heap_low = 0xFFFFFFFF;
@@ -23,7 +23,7 @@ uint32_t heap_free(uint32_t *largest)
         uint32_t lo = 0, hi = top + mallinfo().fordblks;
         while (hi - lo > 1024) {
             uint32_t mid = (lo + hi) / 2;
-            void *p = malloc(mid);
+            void *volatile p = malloc(mid); // volatile: else the compiler drops the pair and takes it as given
             free(p);
             if (p)
                 lo = mid;
@@ -60,8 +60,14 @@ static void asset_missing(const char *path)
 void *asset_alloc(uint32_t size)
 {
     void *data = aligned_alloc(32, (size + 31) & ~31u);
-    if (!data && asset_low && asset_low())
+    // newlib asks for the whole size again above its last free piece instead of for what that lacks:
+    // 617's sounds (196 KB) did not fit with 110 KB and 184 KB side by side. Without that piece they do.
+    if (!data && malloc_trim(0))
         data = aligned_alloc(32, (size + 31) & ~31u);
+    if (!data && asset_low && asset_low()) {
+        malloc_trim(0);
+        data = aligned_alloc(32, (size + 31) & ~31u);
+    }
 #ifdef DEBUG_HEAP
     uint32_t left = heap_free(NULL);
     heap_low = left < heap_low ? left : heap_low;

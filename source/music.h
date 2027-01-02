@@ -10,6 +10,7 @@ int music_playing(void);
 // Room music like the PS1 (FUN_80055ed8): the BGM table entry of the room
 // picks MAINxx and SUB_xx; the same music keeps playing across rooms.
 void music_room(int stage, int room);
+void music_room_files(int stage, int room); // its files already, ahead of the room's (main.c, load_room)
 void music_pair(int main, int sub);   // a MAIN / SUB pair as in the table (0xFF none)
 void music_table_set(int stage, int room, int main, int sub); // sce_bgmtbl_set
 void music_table_reset(int which);               // new game: its table, 0 Leon A, 1 Claire A, 2 Leon B, 3 Claire B, 4 the extra modes
