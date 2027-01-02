@@ -930,6 +930,11 @@ void menu_upper(const uint8_t *pixels, const uint16_t *palette)
     }
 }
 
+uint16_t *menu_upper_at(int x, int y)
+{
+    return debug_mode || bg < 0 ? NULL : bgGetGfxPtr(bg) + (y * 256 + x) / 2;
+}
+
 void menu_upper_clear(void)
 {
     BG_PALETTE_SUB[0] = 0;
@@ -956,7 +961,6 @@ int menu_has_focus(void) { return focus; }
 // ------------------------------------------------------------ subtitles
 // A box over the bottom of the upper screen, drawn with palette entries 240 (white) and 255
 // (black): the map's palette (main.c) and the movies' blank screen set them.
-#define SUB_Y 148
 #define SUB_H 44
 #define SUB_WHITE 240
 #define SUB_BLACK 255
@@ -998,7 +1002,7 @@ void menu_subtitle(const char *t)
         if (t) {
             sub_render(t);
         } else if (bg >= 0) { // gone: the map under it is drawn again
-            dmaFillWords(0xFFFFFFFF, (uint8_t *)bgGetGfxPtr(bg) + SUB_Y * 256, sizeof(sub_fb));
+            dmaFillWords(0xFFFFFFFF, (uint8_t *)bgGetGfxPtr(bg) + MENU_SUB_Y * 256, sizeof(sub_fb));
             upper_dirty = 1;
         }
         sub_shown = t;
@@ -1006,7 +1010,7 @@ void menu_subtitle(const char *t)
     if (!t || bg < 0)
         return;
     DC_FlushRange(sub_fb, sizeof(sub_fb));
-    dmaCopy(sub_fb, (uint8_t *)bgGetGfxPtr(bg) + SUB_Y * 256, sizeof(sub_fb));
+    dmaCopy(sub_fb, (uint8_t *)bgGetGfxPtr(bg) + MENU_SUB_Y * 256, sizeof(sub_fb));
 }
 
 // ------------------------------------------------------------ the upper screen's look
@@ -1084,7 +1088,7 @@ static int hud_col(int c)
     return hud_of[c];
 }
 
-static uint8_t *hud_at(int x, int y) { return sub_fb + (MENU_HUD_Y - SUB_Y + y) * 256 + x; }
+static uint8_t *hud_at(int x, int y) { return sub_fb + (MENU_HUD_Y - MENU_SUB_Y + y) * 256 + x; }
 
 static void hud_text(int x, int y, const char *s, uint16_t rgb, int scale)
 {
@@ -1161,7 +1165,7 @@ void menu_hud(const uint8_t *map, int fresh, int hp)
             hud_used = 0;
         }
         if (map)
-            memcpy(sub_fb, map + SUB_Y * 256, sizeof(sub_fb));
+            memcpy(sub_fb, map + MENU_SUB_Y * 256, sizeof(sub_fb));
         else
             memset(sub_fb, 0, sizeof(sub_fb));
         for (int y = 0; y < HUD_H; y++) // the bar, lit from above

@@ -38,12 +38,14 @@ void menu_overlay(const uint8_t *pixels, const uint16_t *palette);
 void menu_overlay_end(void);
 // The upper screen is the map's (main.c), always
 void menu_upper(const uint8_t *pixels, const uint16_t *palette);
+uint16_t *menu_upper_at(int x, int y); // two dots of it (x even), NULL: not ours now
 void menu_upper_clear(void);
 // 1 once after the upper screen was drawn over: the map has to be drawn again
 int menu_upper_dirty(void);
 // The strip under the map: who, the condition, the weapon. map: the 256 x 192 picture under it or
 // NULL; fresh: that was drawn anew. Every frame, before menu_subtitle.
 #define MENU_HUD_Y 152
+#define MENU_SUB_Y 148 // the subtitles' box; the strip copies the map again from here on
 #define MENU_GROUND 208         // the upper palette's 32 shades of the ground, in the condition's colour
 int menu_ground(int x, int y);  // the ground's shade there
 int menu_ground_dark(int x, int y); // ... behind writing, and as a shadow

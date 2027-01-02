@@ -32,7 +32,8 @@ Playable from the opening movie through Leon's disc 1 rooms:
 - **Scripts:** a SCD bytecode interpreter covering every opcode used on disc 1: flags,
   threads, AOTs, items, messages, cutscenes (`plc_*`), camera cuts, voices, effects.
 - **Two screens:** the map always on the upper one, over a ground in the colour of the condition
-  (green, yellow, red, violet when poisoned) that beats with the heart, as in RE: Deadly Silence;
+  (green, yellow, red, violet when poisoned) that beats with the heart, as in RE: Deadly Silence,
+  with a small live arrow for where the player is and looks;
   under it the portrait, the ECG, the weapon in hand and its rounds. The game is on the lower one.
 - **Status screen** (START, over the game, with touch): inventory, equip, check with the item pictures,
   combine (loading weapons, mixing herbs), the item box, the files, menu sounds.

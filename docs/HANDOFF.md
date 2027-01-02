@@ -217,8 +217,8 @@ In order of work:
 6. **SMG and flamethrower** (continuous fire): PLW moves 10-19, ammo accounting every 8th call.
 7. **Map** (`map2ds.py`, `MAPS.PIX` + tables from the executable): 20 pages, 137 rooms; first
    as R-screen, then, on the user's request, live on the second screen: **since 2026-12-30 always on the upper one, the game on
-   the lower one**; START opens the inventory, Y flips the map's pages; visited rooms are saved. Leon's marker was removed on
-   request (only the current room blinks).
+   the lower one**; START opens the inventory, Y flips the map's pages; visited rooms are saved. The player's marker was removed on
+   request at first and came back on request on 2027-01-02, as a live arrow (`map_marker`).
 8. **Spider** (0x25) and small spiders (0x26), **Mr. X** (0x2a) first version.
 9. **Non-zombie fallback**: types without own AI no longer use the zombie *grab* (their models
    lack set 2 = Leon's grab animations, which would crash); they strike instead.
@@ -451,6 +451,12 @@ This is why a missing character (e.g. the partner before this session) freezes s
 - Colours are our own (the PS1 makes its CLUTs at run time). Pixel values in pieces are kinds:
   1 floor, 4 walls, 2/3/5 stairs/furniture, 8 doors, 14 a landing (a guess), 15 highlights.
 - Y turns to the next page with a visited room or a found map (`map_live`).
+- `map_marker`: the player's place and direction (eight, as on the PS1), live. The place is the PS1's (`0x800696a8`): the upper left
+  corner of its 12 x 12 marker is at ((x + 28000) / 450 + mx, my - (z + 28000) / 450). Every arrival point of the
+  doors but four then lies in its room's piece (21B, 504, 60E reach farther: `mark_inside` takes the nearest dot).
+  Only its 11 x 11 dots are drawn anew when he moves (0.2 ms in melonDS), with what was under them kept,
+  so it needs none of the map's buffers. It ends above the subtitles' box (`MENU_SUB_Y`), hence `MAP_BOTTOM`.
+- A room with a page per floor (112, 400, 401, 403, 603): the map follows the stairs (`mapv.own`).
 
 ### 4.8 Saving (`save.c`, `save.h`)
 
