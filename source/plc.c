@@ -117,8 +117,8 @@ void plc_command(Plc *p, PlcBody *b, const uint8_t *ins)
         p->active = 0;
         break;
     case OP_PLC_FLG: { // scd_op_43 (0x800533b4): 0 ors, 1 sets, 2 xors the u16 into obj+0x1cc,
-        // the flags plc_motion's byte 3 writes (1 / 2 a foot planted: enemy.c
-        // plc_step; 4 loop, 8 twice as fast, 0x10 half speed, 0x40 no blend, 0x80
+        // the flags plc_motion's byte 3 writes (1 / 2 a foot planted:
+        // enemies/scene_moves.c plc_step; 4 loop, 8 twice as fast, 0x10 half speed, 0x40 no blend, 0x80
         // backward, 0x100 root motion counted from the first keyframe shown).
         uint16_t v = (uint16_t)(ins[2] | ins[3] << 8);
         if (ins[1] == 0)

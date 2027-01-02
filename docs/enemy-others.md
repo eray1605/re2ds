@@ -339,7 +339,7 @@ states index the table at `0x80107488`.
   room). Upside down the model's forward runs along 180° − facing, so the crawl to Leon turns
   to 180° − the way to him. Not checked on screen yet.
 
-**DS port:** `SURF_*` and `surface_vec`/`surface_turn` in `enemy.c` (the model is drawn with
+**DS port:** `SURF_*` and `surface_vec`/`surface_turn` in `enemies/surface.c` (the model is drawn with
 `T × R(surface) × Ry(dir)`), `wall_ahead`, `wall_turn`; states `LICK_WALL` (7), `LICK_DOWN`
 (13), `LICK_HANG` (11/16/17/23) and `LICK_FALL` (hit routine 2). Deviations: the clinging
 part of the fall after a hit ends at the floor at the latest, and the crawl down picks whichever way of `0x1b` goes
@@ -954,7 +954,7 @@ hit routine `0x80101f84` (types by `FUN_80101e40`), death routine `0x80102bf8`.
 - **Blending:** each move has its own (third argument of `FUN_80019c2c`): crawl 32, lunge 4 (7 in the
   escape), first half of the turn 16, flinch 3, all others none (`blend_ticks`). Anim 7 starts with
   its root turned by 90°: eased in, it stood across the channel for a moment.
-- **DS:** all of it (`alligator_*`, enemy.c; `game_object_hang`, `game_slow_motion`,
+- **DS:** all of it (`alligator_*`, enemies/alligator.c; `game_object_hang`, `game_slow_motion`,
   `game_player_unseen`, main.c). At its steps the picture trembles (`0x801003f0`) and the moves' keys
   play their own sounds (`FUN_800159c8`; `alligator_keys`). The cylinder's polygons fly apart while it is
   there for its 9 ticks (`0x80034a34`, table `0x800960e8`; `game_object_burst`, main.c; seen in melonDS).
@@ -1083,7 +1083,7 @@ table `0x8010aae0`, mode *m* = entries *m*+2 / *m*+20), death `0x801072e8`.
   `game_player_head_torn`. A claw that has hit stays bloody (`0x80105780`: part 19 / 14, own colour 64
   mixed with 48; DS `bk_tint`). Leon's own parts are tinted too: `0x80108650` part 0 (head off) or 1
   (64 / 48), thrown to death (`0x80108bcc`, key 30 of move 1) parts 0, 1, 2, 5, 8, 9, 12 (48 / `0x202020`).
-  **DS:** `leon_blood` (enemy.c) and `game_player_part_tint` (main.c), as for every killer below.
+  **DS:** `leon_blood` (enemies/victim.c) and `game_player_part_tint` (main.c), as for every killer below.
 - **Change** (mode 0, `0x80100bd4`): anim `0x0b` (HP reset, `obj+0x1d4` bit 2), 150 frames standing,
   `0x0c`, `0x0a` (variant 1), bit 8, then waits for bit `0x10` – the room script (function 3: bit test
   2 → event 13, whose end sets member `0x17` = `0x10`).
@@ -1253,7 +1253,7 @@ room's axes), smoke every 3 frames at part 1, the shadow grows 5 a frame and tur
 embryos come out (`0x80105a00`, variant 3, four in the room at most), and the sac beats on for 500
 frames (`0x80105ab4`).
 
-**DS:** `enemy.c` `g_adult_tick` / `g_adult_shot`, `ga_weapon_fx`, `ga_arm_tick`; the sac's shapes in
+**DS:** `enemies/g_adult.c` `g_adult_tick` / `g_adult_shot`, `ga_weapon_fx`, `ga_arm_tick`; the sac's shapes in
 `em28_shapes.bin` (`em2ds.py` `SHAPES`; without the file the part keeps its first shape). While it melts
 parts 0, 1 and 3 turn green, one a third tick down to `40 60 40` (`0x8010581c`; `melt_colour`).
 
@@ -1322,7 +1322,7 @@ twice, the room's `0x27` sub 2) for 40, 32 and 10 frames. 7: explosion (effect 3
 16; when the voice has ended the set flag (7:`28`) falls and Leon is back. 9: function 16 sets
 `0x18` = 4: the pieces lie where he was when the shot fell (none within 1024 of a wall), dark.
 
-**DS:** `sut_*` in `enemy.c` (`sut_fight`, `sut_stab`, `sut_shot`, `sut_scene`, `sut_draw`),
+**DS:** `sut_*` in `enemies/super_tyrant.c` (`sut_fight`, `sut_stab`, `sut_shot`, `sut_scene`, `sut_draw`),
 `enemy_rocket_fired` called by `rocket_launch`; in `main.c` `game_player_tossed`,
 `game_player_scene`, `game_scene_rocket`; shapes in `em2b_morph.bin` (`em2ds.py` `MORPH`).
 His claw, parts 8–11, turns red when the dead Leon hangs on it (`0x80102a7c`: `FUN_8010167c`, part
@@ -1339,7 +1339,7 @@ The people's routines are in the main executable, not in an overlay: table `0x80
 routine 1 `0x8005bdac` -> `FUN_8005be50`. Every 16 frames `FUN_80061090(obj, 3000)` picks a
 mode (enemies near, ...; table `0x800a068c`); each mode runs a decision table, then the action
 table `0x800a06fc`, both by state `obj+5` (mode 0's decisions at `0x800a06c4`, modes 1–10 at
-`0x800a0734 + 0x38 · (mode − 1)`). Ported as `partner_follow` in `enemy.c`; the DS takes it
+`0x800a0734 + 0x38 · (mode − 1)`). Ported as `partner_follow` in `enemies/partner.c`; the DS takes it
 while flag 1:3 is set (`0x800c77d4 & 0x10000000`, room 304 sets it as Ada comes along) for the
 slot `0xff` object.
 
@@ -1548,12 +1548,12 @@ to, x / z; bit 0 of the first starts it) and later waits until the embryo's z is
   Irons (`0x40`, room 300, `0x0a00`) `0x200` the same, `0x800` his other left hand. Irons' own
   scene (`0x8006284c`) is Claire's: not ported.
 
-**DS**: `chest_tick`, `embryo_scene`, `chest_shape` in `enemy.c`; `emXX_chest.bin` from
+**DS**: `chest_tick`, `embryo_scene`, `chest_shape` in `enemies/` (`person.c`, `embryo.c`, `shapes.c`); `emXX_chest.bin` from
 `tools/em2ds.py` (its docstring has the layout).
 
 ### 17b. Sherry as the partner (`0x45`, `0x4f`)
 
-`0x8005f3ec`, ported as `girl_follow` in `enemy.c`. Enemies, modes, zone paths, the sidestep, the turn to
+`0x8005f3ec`, ported as `girl_follow` in `enemies/partner.c`. Enemies, modes, zone paths, the sidestep, the turn to
 the player's face and the spin are Ada's; she never attacks. By the distance to her goal:
 
 | State | What |
@@ -1572,8 +1572,8 @@ walks a third slower.
 (Irons), `0x43`, `0x47`, `0x49` mesh 15 for the right hand, the one with a gun. Ada has mesh 16 at her hip
 once flag 3:`0x50` is set (30B); Sherry's pendant is her mesh 15, with flag 4:`0xff` (set in 114, cleared in
 10E and 604). It hangs still, the PS1 lets it swing (`0x80017fe8`). Type `0x4b` has no code of its own.
-**Marvin turns** (`0x4a`, room 202; `0x80059738`, then `0x80059d0c` / `0x8005a0f0` every tick; `marvin_turns`,
-`turn_mesh`, `turn_over` in `enemy.c`). His meshes 15 and 17-22 are parts 13, 8, 12, 14, 9, 10, 11 again
+**Marvin turns** (`0x4a`, room 202; `0x80059738`, then `0x80059d0c` / `0x8005a0f0` every tick; `marvin_turns`
+in `enemies/person.c`, `turn_mesh`, `turn_over` in `enemies/draw.c`). His meshes 15 and 17-22 are parts 13, 8, 12, 14, 9, 10, 11 again
 (table `0x800a03f8`), the same corners with a zombie's skin; 16 is the torn chest every zombie has, 23 the right hand with the gun (status
 `0x800`). Status `0x200` lets one skin fade into the other in 127 ticks and goes out at the end; scenes 3 and
 10 wait for that (they copy it to member `0x1a` and compare). `0x100`, or `0x200` already at his first tick (he
@@ -1732,7 +1732,7 @@ half heights. The lickers keep the old wall test because 1000 held them fast in 
 ## 21. The last Birkin (types `0x36`, `0x37`)
 
 Room 704, the train of Leon B. `0x36` is the body (enemy 0, overlay at `0x80100000`), `0x37` the
-four tentacles (enemies 1-4) that hang on its head part. Code: `gm_*` / `gt_*` in `enemy.c`.
+four tentacles (enemies 1-4) that hang on its head part. Code: `gm_*` in `enemies/train.c`, `gt_*` in `enemies/tentacle.c`.
 The body fills the carriage and only moves along x; the script's facing is overwritten with 0.
 
 **Models** (`tools/em2ds.py`):

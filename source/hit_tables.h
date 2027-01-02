@@ -1,5 +1,5 @@
 // What each weapon does to each enemy type: damage near / middle / far (the box of the shot that
-// holds it, shot_boxes in enemy.c), the hit lock in ticks (after a hit the shots pass the enemy by
+// holds it, shot_boxes in enemies/hit.c), the hit lock in ticks (after a hit the shots pass the enemy by
 // for so long: obj+0x1d3) and the heights it is hit at (hit_windows).
 // PS1: pointer table 0x8009ebe8[type], 20 bytes per weapon 1-18 (docs/damage.md section 2).
 #ifndef HIT_TABLES_H

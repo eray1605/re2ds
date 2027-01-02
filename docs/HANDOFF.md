@@ -135,7 +135,7 @@ many tables are read from fixed addresses of that executable.
 
 | Path | Purpose |
 |---|---|
-| `source/` | the DS engine (C, libnds). ~42,000 lines, 26,000 of them enemy.c. |
+| `source/` | the DS engine (C, libnds). ~44,000 lines; `source/enemies/` (~29,000) has one file per enemy (4.3). |
 | `tools/` | converters (Python 3, two small C tools `bss2ppm`, `lz77`), `research/` helpers |
 | `tests/` | host tests (compile on the Mac, no DS): `enemy_host`, `cutscene_host`, `script_host`, `save_host`, `player_host`, `roomfx_host`, `door_host` |
 | `docs/` | knowledge about the original engine, written in English |
@@ -217,8 +217,8 @@ In order of work:
 6. **SMG and flamethrower** (continuous fire): PLW moves 10-19, ammo accounting every 8th call.
 7. **Map** (`map2ds.py`, `MAPS.PIX` + tables from the executable): 20 pages, 137 rooms; first
    as R-screen, then, on the user's request, live on the second screen: **since 2026-12-30 always on the upper one, the game on
-   the lower one**; START opens the inventory, Y flips the map's pages; visited rooms are saved. Leon's marker was removed on
-   request (only the current room blinks).
+   the lower one**; START opens the inventory, Y flips the map's pages; visited rooms are saved. The player's marker was removed on
+   request at first and came back on request on 2027-01-02, as a live arrow (`map_marker`).
 8. **Spider** (0x25) and small spiders (0x26), **Mr. X** (0x2a) first version.
 9. **Non-zombie fallback**: types without own AI no longer use the zombie *grab* (their models
    lack set 2 = Leon's grab animations, which would crash); they strike instead.
@@ -286,7 +286,35 @@ In order of work:
 - Death sequence (`die_tick`): DIEDEMO.BIN reimplementation (white flash, orbit camera,
   blood and the waving YOU DIED (died.c), fade) then a new game / load.
 
-### 4.3 Enemies (`enemy.c`)
+### 4.3 Enemies (`enemy.c`, `enemies/`)
+
+Where things are:
+
+| File | What |
+|---|---|
+| `enemy.h` | what the rest of the game may ask of the enemies |
+| `enemy.c` | spawn, tick, room start, the members scripts read and write: what is the same for all |
+| `enemies/state.h` | `Enemy`, `EnemyType`, the arrays, `EnemyKind` |
+| `enemies/kinds.c`, `kinds.h` | the type numbers, `is_*`, and the table type -> `EnemyKind` |
+| `enemies/game.h` | the `game_*` functions of main.c the enemies use, by subject |
+| `enemies/dog.c`, `crow.c`, `licker.c`, `spider.c`, `tyrant.c`, ... | one enemy each; its description is at the top |
+| `zombie.c`, `zombie_hit.c`, `zombie_vomit.c`, `crawler.c`, `legs.c` | the zombies |
+| `birkin.c` (common), `birkin_g1.c`, `birkin_g2.c`, `birkin_b.c`, `birkin_last.c`, `train.c`, `tentacle.c` | Birkin's forms |
+| `person.c`, `partner.c`, `actor.c`, `scene_moves.c` | people, Ada and Sherry, what scenes move |
+| `move.c`, `path.c`, `body.c`, `surface.c` | steps and angles, zones, cylinders, walls and ceilings |
+| `grab.c`, `victim.c`, `aim.c`, `hit.c`, `neck.c` | with Leon: he is held, shown in their moves, aims, shoots, looks |
+| `load.c`, `anim.c`, `pose.c`, `shapes.c`, `draw.c`, `shadow.c`, `pieces.c`, `bursts.c` | models, animation, drawing, what comes off |
+
+**The interface** (`EnemyKind`, state.h): `reset` (a new room), `begin` (once a tick), `spawn`, `tick`, `struck`
+(a hit: `Hit`), `spared` (not to be aimed at now), `bodies` / `step_bodies` (its cylinders), `wall` (its radius
+for the walls), `unmoved`, `no_body`, the growth of its blood. Every enemy's file ends with its
+functions for it and `const EnemyKind x_kind`. **A new enemy:** `TYPE_X` in kinds.h, a file `enemies/x.c` with an
+`x_kind`, `x.h` with `extern const EnemyKind x_kind;`, a line in the table of kinds.c; the Makefile finds the
+file by itself. Then what is kept by type number: `hit_bodies` (hit.c: what shots meet), `hit_tables.h` (damage),
+`init_shadow` (shadow.c) and, if its model has files of its own, `load_type` (load.c). Who is missing there gets a zombie's
+hit box or no shadow, without a message. What a module does not put into its header is `static`; its lock between several enemies
+(`crow_lock`, `claw_lock`, ...) too, and its `reset` clears it. File names must differ from those in `source/`
+(the objects share one folder).
 
 Common:
 - `MAX_ENEMIES 33`: script slots 0-31 like the PS1 (room 40B uses 24) plus `PARTNER_SLOT 32` (sce_em_set slot 0xff); room animation sets only for slots < `RBJ_SLOTS` 16. `MAX_TYPES 4`
@@ -296,15 +324,14 @@ Common:
 - `enemy_spawn` (sce_em_set): flags = variant (byte 4) | status (byte 5) << 8. Status bits:
   0x4000 hold, 0x8000 off (not processed/drawn), 0x2000 on ground, 0x1000 direct target.
 - `enemy_tick` per tick: distance, sight check every 8 ticks (`game_sight_blocked`), path goal
-  (`update_goal` with zones), push/bleed, then the type dispatch:
-  `is_person` -> stands / plc; `routine == 8` -> zombie script modes; then `is_dog`,
-  `is_crow`, `is_licker`, `is_spider`, `is_tyrant` -> own tick functions; else zombie states.
-- `enemy_hit` (Leon's shot or stab): nearest living enemy in a +-22.5 degree cone in sight;
-  damage by distance box (<3000, <6000, farther); per type: crow (any hit kills), dog table,
+  (`update_goal` with zones), push/bleed, then `plc_step` while a scene moves it, `script_mode` in
+  `routine == 8`, else its kind's `tick`.
+- `enemy_hit` (Leon's shot or stab): the nearest living enemy in the weapon's boxes, as on the PS1
+  (`shot_meets`; damage by box and zone, hit_tables.h, docs/damage.md); per type: crow (any hit kills), dog table,
   licker table (0x22 / 0x24), spider, tyrant (just bleeds); zombies: magnum head burst,
   shotgun throw-back / heavy recoil, stagger, fall.
 - Helpers added this session: `turn_delta` (FUN_80014fb4), `move_dir` (move along a direction
-  with room collision and crowding), `dog_enter` (state + sub reset, used by all new AIs),
+  with room collision and crowding), `new_state` (state + sub reset, used by all new AIs),
   `same_floor`, `strike` (fallback attack for types without AI).
 - Animation: `set_anim(e, set, n, key)`; `anim_step(e, &fwd)` gives root motion; `update_pose`
   eases into new animations over 7 ticks like the PS1 (`FUN_80028a4c`).
@@ -336,7 +363,7 @@ Per type (details and PS1 addresses in `docs/enemy-zombie.md` and `docs/enemy-ot
 | 0x30 | Birkin G1 | G1_CHANGE, WALK, SWING, QUICK, CHOP, FINISH, BACK, STUCK, ROAR, REEL, LAST, FLEE | room 303 (Leon B); change via member 0x17 |
 | 0x33 | Birkin, 509 of Leon B | GB_INTRO, STAND, WALK, SPIN, SWING, CHAIN, SEIZE, LEAP, STAGGER, ROAR | change via member 0x17, answers with 0x18 = 1 (the script waits for it) |
 | 0x36 / 0x37 | the last Birkin and his four tentacles | GM_WAIT, ADVANCE, ENTER, BACK, KILL, FLINCH; tentacles by commands | room 704 (Leon B); trigger bit 0 starts the scene, bit 1 = dead; `docs/enemy-others.md` section 21 |
-| 0x27 0x28 | scene actors / plain fights | ACT_STAND (no set flag), ACT_IDLE/WALK/ATTACK/FLINCH | own fights (`em_*`, `ga_*`), table actor_types |
+| 0x27 0x28 | scene actors / plain fights | ACT_STAND (no set flag) | own fights (`em_*`, `ga_*`), table actor_types |
 | 0x2c | the burning arm of 603 (Leon B) | ACT_STAND | done, enemy-others.md section 16 |
 | 0x2b | second tyrant (702) | SUT_ENTER/WALK/SWING/BOTH/CHARGE/STAB/DRAW/STAND/REACT, his end `sut_scene` | done, enemy-others.md section 16 |
 | others | none left in Leon's rooms | (zombie AI + `strike` as a fallback) | |
@@ -424,6 +451,12 @@ This is why a missing character (e.g. the partner before this session) freezes s
 - Colours are our own (the PS1 makes its CLUTs at run time). Pixel values in pieces are kinds:
   1 floor, 4 walls, 2/3/5 stairs/furniture, 8 doors, 14 a landing (a guess), 15 highlights.
 - Y turns to the next page with a visited room or a found map (`map_live`).
+- `map_marker`: the player's place and direction (eight, as on the PS1), live. The place is the PS1's (`0x800696a8`): the upper left
+  corner of its 12 x 12 marker is at ((x + 28000) / 450 + mx, my - (z + 28000) / 450). Every arrival point of the
+  doors but four then lies in its room's piece (21B, 504, 60E reach farther: `mark_inside` takes the nearest dot).
+  Only its 11 x 11 dots are drawn anew when he moves (0.2 ms in melonDS), with what was under them kept,
+  so it needs none of the map's buffers. It ends above the subtitles' box (`MENU_SUB_Y`), hence `MAP_BOTTOM`.
+- A room with a page per floor (112, 400, 401, 403, 603): the map follows the stairs (`mapv.own`).
 
 ### 4.8 Saving (`save.c`, `save.h`)
 
@@ -595,18 +628,18 @@ DS screen; only host tests. **Host tests run the real engine C files with stubbe
 | Test | Build | Run / purpose |
 |---|---|---|
 | `script_host.c` | `cc -O1 -g -fsanitize=undefined -Isource tests/script_host.c -o build/script_host` | `build/script_host $(ls nitrofiles/room/room????.bin)` (not `room*0.bin`: that also matches the `_rbj_e0.bin` files, counted as "bad header") — runs every room's scripts, reports unknown opcodes, hangs, out-of-range access. `SHOW_SPAWNS=1` prints sce_em_set, `AOTS=1` every AOT (type, data bytes), `ITEMS=1` the item AOTs. |
-| `enemy_host.c` | `cc -O1 -g -fsanitize=undefined -Itests/stubs -Isource tests/enemy_host.c source/script.c source/enemy.c source/plc.c -o build/enemy_host -lm` | one room's enemies vs a fake Leon. Env: `PREFLAGS=4:0x89` (flags before the room script), `SHOVE` (Leon stays where he is pushed), `TICKS` (default 100), `PX`/`PZ`/`PY` (Leon position), `NOISE` (from tick `NOISE_AT` on), `SHOOT` (Leon shoots every 15 ticks), `MASH` (button mashing when grabbed), `TRACE` (per-tick enemy dump with y and surface, sounds, blood), `ZONES=nitrofiles/room/room1020_blk.bin`, `WALLS` (use room collision; the lickers' wall crawl reads the boxes always), `EVENT=n` (start event function n at tick 5, e.g. `EVENT=3` lets the arms of room 205 out), `MEMBERS=tick:slot:member:value,...`, `LOOK=<Leon's facing>` (what his head turns to, every 45 ticks), `ROCKET=tick` (the rocket launcher is fired at the second tyrant), `SPAWN=slot:type:flags:x:y:z:dir,...` (an enemy the script only sets behind flags, e.g. room 10A's wall licker `0:0x22:0x0101:-27000:-3000:-12400:1024`), `FLAGS=array:bit,...` (set after the room's init, e.g. `1:3` for the partner following), `PARTNER_HP` (her kept health, 0 at a new game), `PLAYED=14` (Ada is played: the enemies of CDEMD2), `SHOOT_UNTIL` (no more shots from that tick on), `SPARE` (Leon's health by main.c's rule: a first hit that would kill by 14 or less leaves him 0, for the enemies that bite his head off then), `PDIR` (Leon's facing, DS units), `PMOVE=from:to:vx:vz` (Leon walks that much a tick in those ticks, facing that way), `USE=tick:item[:aot]` (the item USEd at that tick: variable 2, and variable 0 = the AOT; e.g. `USE=20:0x2f:2` lights room 206's fireplace). |
+| `enemy_host.c` | `cc -O1 -g -fsanitize=undefined -Itests/stubs -Isource tests/enemy_host.c source/script.c source/enemy.c source/enemies/*.c source/plc.c -o build/enemy_host -lm` | one room's enemies vs a fake Leon. Env: `PREFLAGS=4:0x89` (flags before the room script), `SHOVE` (Leon stays where he is pushed), `TICKS` (default 100), `PX`/`PZ`/`PY` (Leon position), `NOISE` (from tick `NOISE_AT` on), `SHOOT` (Leon shoots every 15 ticks), `MASH` (button mashing when grabbed), `TRACE` (per-tick enemy dump with y and surface, sounds, blood), `ZONES=nitrofiles/room/room1020_blk.bin`, `WALLS` (use room collision; the lickers' wall crawl reads the boxes always), `EVENT=n` (start event function n at tick 5, e.g. `EVENT=3` lets the arms of room 205 out), `MEMBERS=tick:slot:member:value,...`, `LOOK=<Leon's facing>` (what his head turns to, every 45 ticks), `ROCKET=tick` (the rocket launcher is fired at the second tyrant), `SPAWN=slot:type:flags:x:y:z:dir,...` (an enemy the script only sets behind flags, e.g. room 10A's wall licker `0:0x22:0x0101:-27000:-3000:-12400:1024`), `FLAGS=array:bit,...` (set after the room's init, e.g. `1:3` for the partner following), `PARTNER_HP` (her kept health, 0 at a new game), `PLAYED=14` (Ada is played: the enemies of CDEMD2), `SHOOT_UNTIL` (no more shots from that tick on), `SPARE` (Leon's health by main.c's rule: a first hit that would kill by 14 or less leaves him 0, for the enemies that bite his head off then), `PDIR` (Leon's facing, DS units), `PMOVE=from:to:vx:vz` (Leon walks that much a tick in those ticks, facing that way), `USE=tick:item[:aot]` (the item USEd at that tick: variable 2, and variable 0 = the AOT; e.g. `USE=20:0x2f:2` lights room 206's fireplace). |
 | `movie_host.c` | see the file's head | a movie unpacked as `movie.c` does, against the disc's pictures |
 | `roomfx_host.c` | see the file's head | runs every effect of a room: starts, moves, ends, stays inside its data |
 | `save_host.c` | see the file's head | the power goes at every step of a save; the slots must be the old or the new ones |
 | `player_host.c` | see the file's head | Leon to Ada and back at the doors, with a save in between; the clothes of 208 |
-| `cutscene_host.c` | `cc -Itests/stubs -Isource tests/cutscene_host.c source/script.c source/enemy.c source/plc.c -o build/cutscene_host` | `./build/cutscene_host nitro:/room/room3010.bin <event> [ticks]` — runs a scene (plc, messages, cuts, voices, spawns); ends when no thread runs. Loads `_rbj_eN.bin` and `_rbj_p.bin`. `PREFLAG=4:89` sets flags before the room script (comma list), `PX`/`PY`/`PZ` place Leon, `FROM=0x404 CUT=8` lets him come from a room, `PLAYER=14` as Ada; event `-1` = only the arrival. `TRACE_MEMBERS=1` prints the script's enemy member sets (e.g. when room 201's event 4 signals its licker). |
+| `cutscene_host.c` | `cc -Itests/stubs -Isource tests/cutscene_host.c source/script.c source/enemy.c source/enemies/*.c source/plc.c -o build/cutscene_host -lm` | `./build/cutscene_host nitro:/room/room3010.bin <event> [ticks]` — runs a scene (plc, messages, cuts, voices, spawns); ends when no thread runs. Loads `_rbj_eN.bin` and `_rbj_p.bin`. `PREFLAG=4:89` sets flags before the room script (comma list), `PX`/`PY`/`PZ` place Leon, `FROM=0x404 CUT=8` lets him come from a room, `PLAYER=14` as Ada; event `-1` = only the arrival. `TRACE_MEMBERS=1` prints the script's enemy member sets (e.g. when room 201's event 4 signals its licker). |
 | `door_host.c` | `cc -Itests/stubs -Isource -ffunction-sections -Wl,-dead_strip tests/door_host.c source/script.c -o build/door_host -lm` | `build/door_host 0` — door program positions; `DOOR_DUMP=30,120` dumps frames. |
 | `reverb_host.c` | see the file's head | the reverb against the SPU's own calculation: likeness, loudness, time |
 | `music_host.c` | `cc -O1 -g -fsanitize=undefined -Itests/stubs -Isource tests/music_host.c -o build/music_host -lm` (`-DMAX_VOICES=n` to try other limits) | `./build/music_host <stage> <room hex> [seconds] [frame:id:op,...] [slow]` — plays a room's music: voices busy, notes that took a sounding voice (held / fading), DS channels missing (one-shots free theirs at their end), sound messages per frame, summed channel volume (peak/average; the DS clips past about 127, the music's limit is 160). |
 
 `tests/stubs/` holds a fake `nds.h` etc. **When adding a new `game_*` hook called from
-script.c/enemy.c, add a stub to all four host tests** (this session added
+script.c or an enemy (enemies/game.h), add a stub to all four host tests** (this session added
 `game_player_hurt`, `game_player_killed`, `game_aot_on`, `game_busy`).
 
 ### 7.2 Sanitizers on macOS
@@ -637,13 +670,13 @@ camera, runs the init script and all threads once (`script_room_enter`), then ev
 must not keep. A new static that belongs to a room or a game goes into one of these.
 Speed: `model_turn` (turn.c) and `draw_bone` lie in the ITCM. The hardware divider and square root may only be
 used by the main thread, never in an interrupt.
-Bursting parts: one system, `burst_part` / `bursts_tick` / `bursts_draw` (enemy.c), for Ivy, the moth
+Bursting parts: one system, `burst_part` / `bursts_tick` / `bursts_draw` (enemies/bursts.c), for Ivy, the moth
 and the scripts' `sce_parts_bomb`. `dark_parts` are the parts an enemy's own routine does not show,
 `parts_off` those a script switched off, `hide_bones` those torn off.
-Steps: every enemy moves with `step_to` (enemy.c): the whole step, then out of the others' cylinders
+Steps: every enemy moves with `step_to` (enemies/move.c): the whole step, then out of the others' cylinders
 (`put_apart`) and out of the room's boxes (`game_push_out`, main.c). `script_flags` (CHAR_NO_BODY,
 CHAR_STAYS, CHAR_NO_WALLS) switch parts of it off.
-Birkin's looks (`bk`, `load_shapes`, enemy.c): shapes, sizes and tints of single parts and the roving
+Birkin's looks (`bk`, enemies/birkin.c; `load_shapes`, load.c): shapes, sizes and tints of single parts and the roving
 eyes, one Birkin per room. Every type's own shadow is in the table
 `init_shadow` (half sizes, as on the PS1); a room script can change it.
 
@@ -755,7 +788,7 @@ Specific risks:
    assumed (the VP70's). Her HP (`0x800cc780`, 0 until room 410), the spiders' and dogs' bites on
    her (thrown back / forward), her death and the death sequence that follows, her health
    animations and her reactions to the spiders (aimed up / straight / down) are ported.
-7. Alligator (0x23, room 40A0): ported with its cameras (`alligator_*` in enemy.c), the bite on the
+7. Alligator (0x23, room 40A0): ported with its cameras (`alligator_*`, enemies/alligator.c), the bite on the
    gas cylinder, the explosion (-> flag 5:0x1e) and the escape; not the cylinder's own polygons
    flying apart, and the escape of scenario B (0x80102898) never ran. Nothing of it was seen in the game.
 8. Cockroaches (0x29): ported (`roach_*`): they cost no health; many of them on Leon for long kill
@@ -797,11 +830,11 @@ in scenes. What is left:
 A list with line numbers was out of date after a day. The definitions of a file:
 
 ```
-grep -nE '^[a-z].*\)( \{.*)?$' source/enemy.c
+grep -nE '^[a-z].*\)( \{.*)?$' source/enemy.c source/enemies/*.c
 ```
 
-Each file starts with a comment that says what it is for; the parts of enemy.c, main.c and the
-others are set off by `// ------ name` lines (`grep -n '^// ---' source/enemy.c`).
+Each file starts with a comment that says what it is for; the parts of main.c and the
+others are set off by `// ------ name` lines (`grep -n '^// ---' source/main.c`).
 
 ## Appendix B. Named PS1 functions (tools/research/re2_symbols.txt)
 
