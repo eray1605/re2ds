@@ -129,7 +129,7 @@ def write_model(model, tim, out):
     # faces on that page
     lists_blob, list_offsets = bytearray(), []
     # meshes no bone has (extra_meshes) get their lists behind the bones': the engine counts
-    # them by where the first list starts (enemy.c load_type) and draws them in others' place
+    # them by where the first list starts (enemies/load.c load_type) and draws them in others' place
     for mesh in model["meshes"][:nb] + model.get("extra_meshes", []):
         for p in range(pages):
             words = build_lists(mesh, p, normals=True, order_out=mesh.get("order"))

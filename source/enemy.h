@@ -32,7 +32,7 @@ void enemy_spawn(int slot, int type, int flags, int voice, int32_t x, int32_t y,
 // from the voice kind pairs of sound/enem_pairs.bin, -1 if none
 int enemy_sound_set(const uint8_t *pairs);
 // sce_em_set's motion and control word: what the object starts with when the
-// room starts (enemy.c room_start)
+// room starts (enemy_room_start)
 void enemy_set_motion(int slot, int motion, int ctr);
 void enemy_set_skin(int slot, int model); // sce_em_set's model byte: zombie clothes
 void enemy_set_shadow(int slot, int r, int g, int b, int w, int h, int ox, int oz); // kage_set
@@ -53,7 +53,7 @@ typedef struct {
     int swatted;                // ... staggers from a tentacle's blow (the last Birkin may still bite)
     int dead;
     int hp;
-    int partner;                // the partner (enemy.c builds it for the spiders and dogs)
+    int partner;                // the partner (enemies/partner.c builds it for the spiders and dogs)
 } EnemyTarget;
 void enemy_tick(const EnemyTarget *player); // once per game tick
 
@@ -140,7 +140,7 @@ int enemy_head_point(int slot, int32_t out[3]);
 // an enemy stands in the box (middle, half sizes): a pushed room object stops
 int enemy_in_box(int32_t cx, int32_t cy, int32_t cz, int32_t hx, int32_t hy, int32_t hz);
 extern int enemy_spawn_calls, enemy_last_error;
-extern int enemy_jumps, enemy_jump_max, enemy_toggles;
+extern int enemy_jumps, enemy_jump_max, enemy_toggles; // moves > 200 per tick, largest, draw on/off while visible
 
 void model_gx_cost(const Model *m, int *vertices, int *polygons);
 // a mesh 0 that bends over several parts (tools/em2ds.py: Ada, Leon's clothes 0x0A): its matrices

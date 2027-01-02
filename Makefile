@@ -33,7 +33,7 @@ include $(DEVKITARM)/ds_rules
 
 TARGET     := re2ds
 BUILD      := build_nds
-SOURCES    := source
+SOURCES    := source source/enemies
 INCLUDES   := source
 DATA       :=
 NITRO      := nitrofiles

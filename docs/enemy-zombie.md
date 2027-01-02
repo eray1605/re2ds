@@ -25,7 +25,7 @@ every active object and computes the **distance to the player** before
 (`obj+0x1f0 = sqrt(dx² + dz²)`, player position `0x800c782c`/`0x800c7834`).
 
 **DS port:** no code loading needed; the zombie AI is plain C in the DS engine
-(`source/enemy.c`).
+(`source/enemies/zombie.c`, `zombie_hit.c`, `crawler.c`).
 
 ---
 
@@ -126,7 +126,7 @@ Routine 8 (room script modes, observed): mode 0 stand, 1 walk to the destination
 `0x12`-`0x14` (table `0x801000a8`) after another, every second one with blood at the mouth
 (effect `0x17b8` at part 8, 200 out) on the keyframes with EDD flag `0x10000` - in every zombie
 model `0x12`: 20, 45; `0x13`: 21, 45, 70; `0x14`: 12, 22 (the DS model keeps only the flag bits
-0-3, so `enemy.c` lists them). Mode 2 (`0x80109d98`) lunges and at key `0x11` holds the target,
+0-3, so `enemies/zombie.c` lists them). Mode 2 (`0x80109d98`) lunges and at key `0x11` holds the target,
 which plays the zombie's set 2 (routine `0x2004`): Kendo in room 101. **DS:** the victim gets
 the blood of Leon's death in that animation (spurts from key 41, the floor from 100).
 
@@ -151,7 +151,7 @@ lies in pose `0x17` (`0x16` when it fell backward, `obj+0x21a & 4`), HP −1, it
 growing; one in three (rand % 3 == 0) twitches - the pose's ten keys played again 40 times
 after 1–16 frames (`0x8010a54c`), then 30 times after 60–123 frames (`0x8010a5fc`), then it
 lies still (state 7, its parts frozen with `0x8000`); the others lie still at once (state 8:
-the pool only). **DS:** `body_start` / `body_tick` in `enemy.c`.
+the pool only). **DS:** `body_start` / `body_tick` in `enemies/zombie.c`.
 
 ## 4. Perception (observed)
 

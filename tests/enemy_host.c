@@ -1,5 +1,5 @@
-// Host test: room scripts + enemy.c with the real model files.
-// Build: cc -Itests/stubs -Isource tests/enemy_host.c source/script.c source/enemy.c source/plc.c -o build/enemy_host -lm
+// Host test: room scripts + the enemies with the real model files.
+// Build: cc -Itests/stubs -Isource tests/enemy_host.c source/script.c source/enemy.c source/enemies/*.c source/plc.c -o build/enemy_host -lm
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
